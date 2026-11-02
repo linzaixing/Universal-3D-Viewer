@@ -51,18 +51,19 @@
     .sidebar { background: #fff; border-right: 1px solid var(--line); overflow-y: auto; min-height: 0; }
     .side-section { padding: 16px 14px; border-bottom: 1px solid var(--line); }
     .section-label { font-size: 11px; font-weight: 700; color: var(--muted); margin: 0 0 10px; }
-    .part-row { display: flex; align-items: center; gap: 8px; padding: 4px 4px; border-radius: 4px; min-height: 30px; }
+    .part-row { display: flex; align-items: center; gap: 8px; padding: 5px 4px 3px; border-radius: 4px; min-height: 30px; flex-wrap: wrap; border: 1px solid transparent; }
     .part-row:hover { background: #eff5f6; }
-    .part-row.selected { background: #e2f1f0; box-shadow: inset 2px 0 0 var(--teal); }
+    .part-row.selected { background: #d5edec; border-color: var(--teal); box-shadow: inset 3px 0 0 var(--teal); }
     .part-row input { accent-color: var(--teal); width: 15px; height: 15px; margin: 0; flex: none; }
     .swatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }
     .part-name {
       flex: 1; text-align: left; border: 0; background: none; color: var(--ink);
       font-size: 12px; padding: 2px 0; overflow-wrap: anywhere; line-height: 1.35;
     }
-    .part-row { flex-wrap: wrap; }
-    .opacity-row { flex-basis: 100%; display: flex; align-items: center; gap: 4px; padding: 0 2px 2px; }
-    .opacity-row input[type="range"] { flex: 1; height: 16px; accent-color: var(--teal); }
+    .opacity-row { flex-basis: 100%; display: flex; align-items: center; gap: 6px; padding: 2px 2px 4px; margin-top: 1px; }
+    .opacity-row .opacity-label { font-size: 10px; color: var(--muted); flex: none; white-space: nowrap; }
+    .opacity-row input[type="range"] { flex: 1; height: 18px; accent-color: var(--teal); cursor: pointer; }
+    .opacity-row .opacity-value { font-size: 10px; color: var(--muted); width: 28px; text-align: right; flex: none; font-variant-numeric: tabular-nums; }
     .empty-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
     .slider-row { display: flex; align-items: center; gap: 10px; }
     .slider-row input[type="range"] { flex: 1; accent-color: var(--teal); }
@@ -35544,14 +35545,21 @@ void main() {
       row.append(check, swatch, label);
       const opacityWrap = document.createElement("div");
       opacityWrap.className = "opacity-row";
+      const opacityLabel = document.createElement("span");
+      opacityLabel.className = "opacity-label";
+      opacityLabel.textContent = "\u900F\u660E\u5EA6";
       const opacityInput = document.createElement("input");
       opacityInput.type = "range";
       opacityInput.min = "0";
       opacityInput.max = "100";
       opacityInput.value = String(Math.round(part.opacity * 100));
       opacityInput.setAttribute("aria-label", `${part.name} \u900F\u660E\u5EA6`);
+      const opacityValue = document.createElement("span");
+      opacityValue.className = "opacity-value";
+      opacityValue.textContent = `${Math.round(part.opacity * 100)}%`;
       opacityInput.addEventListener("input", () => {
         part.opacity = Number(opacityInput.value) / 100;
+        opacityValue.textContent = `${opacityInput.value}%`;
         part.object.traverse((node) => {
           if (!node.isMesh) return;
           node.material.opacity = part.opacity;
@@ -35559,7 +35567,7 @@ void main() {
           node.material.depthWrite = part.opacity >= 1;
         });
       });
-      opacityWrap.appendChild(opacityInput);
+      opacityWrap.append(opacityLabel, opacityInput, opacityValue);
       row.append(opacityWrap);
       partsList.appendChild(row);
     }
@@ -35577,8 +35585,8 @@ void main() {
     for (const part of parts) {
       part.object.traverse((node) => {
         if (node.isMesh) {
-          node.material.emissive.set(part === selected ? "#33606a" : "#000000");
-          node.material.emissiveIntensity = part === selected ? 0.25 : 0;
+          node.material.emissive.set(part === selected ? "#ff9500" : "#000000");
+          node.material.emissiveIntensity = part === selected ? 0.65 : 0;
         }
       });
     }

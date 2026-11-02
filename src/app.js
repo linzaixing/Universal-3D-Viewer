@@ -157,14 +157,21 @@ function refreshPartsList() {
 
     const opacityWrap = document.createElement("div");
     opacityWrap.className = "opacity-row";
+    const opacityLabel = document.createElement("span");
+    opacityLabel.className = "opacity-label";
+    opacityLabel.textContent = "透明度";
     const opacityInput = document.createElement("input");
     opacityInput.type = "range";
     opacityInput.min = "0";
     opacityInput.max = "100";
     opacityInput.value = String(Math.round(part.opacity * 100));
     opacityInput.setAttribute("aria-label", `${part.name} 透明度`);
+    const opacityValue = document.createElement("span");
+    opacityValue.className = "opacity-value";
+    opacityValue.textContent = `${Math.round(part.opacity * 100)}%`;
     opacityInput.addEventListener("input", () => {
       part.opacity = Number(opacityInput.value) / 100;
+      opacityValue.textContent = `${opacityInput.value}%`;
       part.object.traverse(node => {
         if (!node.isMesh) return;
         node.material.opacity = part.opacity;
@@ -172,7 +179,7 @@ function refreshPartsList() {
         node.material.depthWrite = part.opacity >= 1;
       });
     });
-    opacityWrap.appendChild(opacityInput);
+    opacityWrap.append(opacityLabel, opacityInput, opacityValue);
     row.append(opacityWrap);
 
     partsList.appendChild(row);
@@ -193,8 +200,8 @@ function selectPart(id) {
   for (const part of parts) {
     part.object.traverse(node => {
       if (node.isMesh) {
-        node.material.emissive.set(part === selected ? "#33606a" : "#000000");
-        node.material.emissiveIntensity = part === selected ? 0.25 : 0;
+        node.material.emissive.set(part === selected ? "#ff9500" : "#000000");
+        node.material.emissiveIntensity = part === selected ? 0.65 : 0;
       }
     });
   }
