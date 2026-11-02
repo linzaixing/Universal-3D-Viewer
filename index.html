@@ -60,6 +60,9 @@
       flex: 1; text-align: left; border: 0; background: none; color: var(--ink);
       font-size: 12px; padding: 2px 0; overflow-wrap: anywhere; line-height: 1.35;
     }
+    .part-row { flex-wrap: wrap; }
+    .opacity-row { flex-basis: 100%; display: flex; align-items: center; gap: 4px; padding: 0 2px 2px; }
+    .opacity-row input[type="range"] { flex: 1; height: 16px; accent-color: var(--teal); }
     .empty-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
     .slider-row { display: flex; align-items: center; gap: 10px; }
     .slider-row input[type="range"] { flex: 1; accent-color: var(--teal); }
@@ -35487,7 +35490,8 @@ void main() {
       basePosition: object3d.position.clone(),
       userOffset: new Vector3(),
       center0: center.clone(),
-      triangles: meshes.reduce((sum, mesh) => sum + trianglesOf(mesh.geometry), 0)
+      triangles: meshes.reduce((sum, mesh) => sum + trianglesOf(mesh.geometry), 0),
+      opacity: 1
     };
     object3d.userData.partId = part.id;
     for (const mesh of meshes) mesh.userData.partId = part.id;
@@ -35538,6 +35542,25 @@ void main() {
       label.title = `\u9009\u4E2D ${part.name}`;
       label.addEventListener("click", () => selectPart(part.id));
       row.append(check, swatch, label);
+      const opacityWrap = document.createElement("div");
+      opacityWrap.className = "opacity-row";
+      const opacityInput = document.createElement("input");
+      opacityInput.type = "range";
+      opacityInput.min = "0";
+      opacityInput.max = "100";
+      opacityInput.value = String(Math.round(part.opacity * 100));
+      opacityInput.setAttribute("aria-label", `${part.name} \u900F\u660E\u5EA6`);
+      opacityInput.addEventListener("input", () => {
+        part.opacity = Number(opacityInput.value) / 100;
+        part.object.traverse((node) => {
+          if (!node.isMesh) return;
+          node.material.opacity = part.opacity;
+          node.material.transparent = part.opacity < 1;
+          node.material.depthWrite = part.opacity >= 1;
+        });
+      });
+      opacityWrap.appendChild(opacityInput);
+      row.append(opacityWrap);
       partsList.appendChild(row);
     }
     summarize();
@@ -35853,6 +35876,32 @@ void main() {
       applyTransforms();
     },
     clearAll: clearAllParts,
+    setPartOpacity: (name, value) => {
+      const part = parts.find((item) => item.name === name || item.id === name);
+      if (!part) return false;
+      part.opacity = value;
+      part.object.traverse((node) => {
+        if (!node.isMesh) return;
+        node.material.opacity = value;
+        node.material.transparent = value < 1;
+        node.material.depthWrite = value >= 1;
+      });
+      return true;
+    },
+    partOpacity: (name) => {
+      const part = parts.find((item) => item.name === name || item.id === name);
+      return part ? part.opacity : null;
+    },
+    setPartVisible: (name, visible) => {
+      const part = parts.find((item) => item.name === name || item.id === name);
+      if (!part) return false;
+      part.object.visible = visible;
+      return true;
+    },
+    partVisible: (name) => {
+      const part = parts.find((item) => item.name === name || item.id === name);
+      return part ? part.object.visible : null;
+    },
     loadPath,
     screen: (name) => {
       const part = parts.find((item) => item.name === name || item.id === name);

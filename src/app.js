@@ -98,6 +98,7 @@ function registerPart(name, object3d) {
     userOffset: new THREE.Vector3(),
     center0: center.clone(),
     triangles: meshes.reduce((sum, mesh) => sum + trianglesOf(mesh.geometry), 0),
+    opacity: 1.0,
   };
   object3d.userData.partId = part.id;
   for (const mesh of meshes) mesh.userData.partId = part.id;
@@ -153,6 +154,27 @@ function refreshPartsList() {
     label.title = `选中 ${part.name}`;
     label.addEventListener("click", () => selectPart(part.id));
     row.append(check, swatch, label);
+
+    const opacityWrap = document.createElement("div");
+    opacityWrap.className = "opacity-row";
+    const opacityInput = document.createElement("input");
+    opacityInput.type = "range";
+    opacityInput.min = "0";
+    opacityInput.max = "100";
+    opacityInput.value = String(Math.round(part.opacity * 100));
+    opacityInput.setAttribute("aria-label", `${part.name} 透明度`);
+    opacityInput.addEventListener("input", () => {
+      part.opacity = Number(opacityInput.value) / 100;
+      part.object.traverse(node => {
+        if (!node.isMesh) return;
+        node.material.opacity = part.opacity;
+        node.material.transparent = part.opacity < 1;
+        node.material.depthWrite = part.opacity >= 1;
+      });
+    });
+    opacityWrap.appendChild(opacityInput);
+    row.append(opacityWrap);
+
     partsList.appendChild(row);
   }
   summarize();
@@ -483,6 +505,32 @@ window.viewerDebug = {
     applyTransforms();
   },
   clearAll: clearAllParts,
+  setPartOpacity: (name, value) => {
+    const part = parts.find(item => item.name === name || item.id === name);
+    if (!part) return false;
+    part.opacity = value;
+    part.object.traverse(node => {
+      if (!node.isMesh) return;
+      node.material.opacity = value;
+      node.material.transparent = value < 1;
+      node.material.depthWrite = value >= 1;
+    });
+    return true;
+  },
+  partOpacity: name => {
+    const part = parts.find(item => item.name === name || item.id === name);
+    return part ? part.opacity : null;
+  },
+  setPartVisible: (name, visible) => {
+    const part = parts.find(item => item.name === name || item.id === name);
+    if (!part) return false;
+    part.object.visible = visible;
+    return true;
+  },
+  partVisible: name => {
+    const part = parts.find(item => item.name === name || item.id === name);
+    return part ? part.object.visible : null;
+  },
   loadPath,
   screen: name => {
     const part = parts.find(item => item.name === name || item.id === name);
