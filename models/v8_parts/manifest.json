@@ -1,0 +1,22 @@
+{
+  "name": "V8 Assembly 34deg",
+  "parts": [
+    "shell_envelope",
+    "cover_v8",
+    "outer_yoke",
+    "inner_carrier",
+    "steel_ball",
+    "ball_cage_left_half",
+    "ball_cage_right_half",
+    "servo_left",
+    "servo_arm_left",
+    "servo_adapter_left",
+    "fixed_bearing_left_lower",
+    "fixed_bearing_left_upper",
+    "servo_right",
+    "servo_arm_right",
+    "servo_adapter_right",
+    "fixed_bearing_right_lower",
+    "fixed_bearing_right_upper"
+  ]
+}

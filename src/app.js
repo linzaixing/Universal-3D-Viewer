@@ -328,6 +328,7 @@ async function parseBuffer(name, buffer) {
     gltf.scene.traverse(node => {
       if (node.isMesh) {
         const mesh = new THREE.Mesh(node.geometry.clone());
+        mesh.name = node.name || node.parent?.name || "";
         node.updateWorldMatrix(true, false);
         mesh.applyMatrix4(node.matrixWorld);
         group.add(mesh);
