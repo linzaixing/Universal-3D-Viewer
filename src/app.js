@@ -466,3 +466,9 @@ window.viewerDebug = {
   },
 };
 if (window.lucide) window.lucide.createIcons();
+
+// Auto-load from ?model=<relative-path> for shared deployments
+const modelParam = new URLSearchParams(location.search).get("model");
+if (modelParam) {
+  loadPath(modelParam);
+}

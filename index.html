@@ -35836,6 +35836,10 @@ void main() {
     }
   };
   if (window.lucide) window.lucide.createIcons();
+  var modelParam = new URLSearchParams(location.search).get("model");
+  if (modelParam) {
+    loadPath(modelParam);
+  }
 })();
 /**
  * @license
