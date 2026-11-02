@@ -49,16 +49,18 @@ def make_server(port: int = 8788, directory: str | None = None) -> ThreadingHTTP
     handler = functools.partial(
         ViewerHandler, directory=str(Path(directory).resolve())
     )
-    return ThreadingHTTPServer(("127.0.0.1", port), handler)
+    return ThreadingHTTPServer(("0.0.0.0", port), handler)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8788)
+    parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--dir", default=str(Path(__file__).resolve().parent))
     args = parser.parse_args()
-    server = make_server(args.port, args.dir)
-    print(f"Universal model viewer: http://127.0.0.1:{server.server_address[1]}/")
+    import os
+    port = args.port or int(os.environ.get("PORT", 8788))
+    server = make_server(port, args.dir)
+    print(f"Universal model viewer: http://0.0.0.0:{server.server_address[1]}/")
     print("Path loading uses /__fs__/<absolute path>; loopback only.")
     server.serve_forever()
 
