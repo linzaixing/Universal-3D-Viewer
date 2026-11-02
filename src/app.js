@@ -186,6 +186,30 @@ function selectPart(id) {
   moveToggle.disabled = !selected;
 }
 
+function clearAllParts() {
+  for (const part of parts) {
+    modelRoot.remove(part.object);
+    part.object.traverse(node => {
+      if (node.isMesh) {
+        node.geometry.dispose();
+        node.material.dispose();
+      }
+    });
+  }
+  parts.length = 0;
+  colorIndex = 0;
+  selected = null;
+  explodeSlider.value = 0;
+  document.getElementById("explode-output").textContent = "0%";
+  moveToggle.disabled = true;
+  moveToggle.setAttribute("aria-pressed", "false");
+  moveMode = false;
+  controls.enabled = true;
+  refreshPartsList();
+  selectPart(null);
+  setStatus("未加载模型");
+}
+
 function meshesForPick() {
   const list = [];
   for (const part of parts) {
@@ -424,6 +448,7 @@ document.getElementById("reset-all").addEventListener("click", () => {
   applyTransforms();
   selectPart(selected?.id ?? null);
 });
+document.getElementById("clear-model").addEventListener("click", clearAllParts);
 document.getElementById("fit-view").addEventListener("click", frameView);
 
 function resize() {
@@ -452,6 +477,12 @@ window.viewerDebug = {
   },
   selected: () => selected?.id ?? null,
   explode: () => Number(explodeSlider.value),
+  explodeTo: value => {
+    explodeSlider.value = value;
+    document.getElementById("explode-output").textContent = `${value}%`;
+    applyTransforms();
+  },
+  clearAll: clearAllParts,
   loadPath,
   screen: name => {
     const part = parts.find(item => item.name === name || item.id === name);
