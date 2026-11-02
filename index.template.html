@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>通用模型查看器</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      color: #1e293b;
+      background: #f8fafc;
+      --ink: #1e293b;
+      --muted: #526575;
+      --line: #d8e1e5;
+      --surface: #ffffff;
+      --teal: #0b8888;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-width: 320px; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+    .app { height: 100dvh; min-height: 520px; display: grid; grid-template-rows: 58px minmax(0, 1fr) 36px; }
+    .topbar {
+      display: flex; align-items: center; gap: 10px; padding: 0 16px;
+      border-bottom: 1px solid var(--line); background: var(--surface);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; margin-right: 6px; min-width: 0; }
+    .brand-icon { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 5px; background: #1e3a5f; color: #fff; }
+    .brand strong { font-size: 14px; white-space: nowrap; }
+    .brand small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .open-button {
+      display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px;
+      border: 1px solid var(--teal); color: #076d70; background: #e9f5f4; border-radius: 4px; font-weight: 600;
+    }
+    .open-button svg { width: 16px; height: 16px; }
+    .path-form { display: flex; gap: 6px; flex: 1; min-width: 120px; max-width: 520px; }
+    .path-form input {
+      flex: 1; height: 34px; border: 1px solid #bccbd1; border-radius: 4px; padding: 0 10px;
+      color: var(--ink); background: #fff; min-width: 60px;
+    }
+    .path-form button {
+      height: 34px; padding: 0 12px; border: 1px solid var(--line); background: #fff;
+      border-radius: 4px; color: #37546a;
+    }
+    .path-form button:hover { border-color: var(--teal); color: #076d70; }
+    .workspace { display: grid; grid-template-columns: 264px minmax(0, 1fr); min-height: 0; }
+    .sidebar { background: #fff; border-right: 1px solid var(--line); overflow-y: auto; min-height: 0; }
+    .side-section { padding: 16px 14px; border-bottom: 1px solid var(--line); }
+    .section-label { font-size: 11px; font-weight: 700; color: var(--muted); margin: 0 0 10px; }
+    .part-row { display: flex; align-items: center; gap: 8px; padding: 4px 4px; border-radius: 4px; min-height: 30px; }
+    .part-row:hover { background: #eff5f6; }
+    .part-row.selected { background: #e2f1f0; box-shadow: inset 2px 0 0 var(--teal); }
+    .part-row input { accent-color: var(--teal); width: 15px; height: 15px; margin: 0; flex: none; }
+    .swatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+    .part-name {
+      flex: 1; text-align: left; border: 0; background: none; color: var(--ink);
+      font-size: 12px; padding: 2px 0; overflow-wrap: anywhere; line-height: 1.35;
+    }
+    .empty-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .slider-row { display: flex; align-items: center; gap: 10px; }
+    .slider-row input[type="range"] { flex: 1; accent-color: var(--teal); }
+    .slider-row output { width: 42px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+    .move-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; font-size: 12px; }
+    .move-row button[aria-pressed="true"] { background: #e2f1f0; border-color: var(--teal); color: #076d70; }
+    .toggle-button { height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: #37546a; display: inline-flex; align-items: center; gap: 6px; }
+    .toggle-button svg { width: 15px; height: 15px; }
+    .offset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+    .offset-grid label { font-size: 10px; color: var(--muted); display: block; margin-bottom: 3px; }
+    .offset-grid input { width: 100%; height: 30px; border: 1px solid #bccbd1; border-radius: 4px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+    .action-row { display: flex; gap: 6px; margin-top: 10px; }
+    .action-row button { flex: 1; height: 30px; border: 1px solid var(--line); border-radius: 4px; background: #f8fafc; color: #37546a; font-size: 11px; }
+    .action-row button:hover { border-color: var(--teal); color: #076d70; }
+    .viewer-area { position: relative; min-width: 0; min-height: 0; background: #eef2f3; }
+    #viewport { position: absolute; inset: 0; touch-action: none; }
+    #viewport canvas { display: block; width: 100%; height: 100%; }
+    .load-state {
+      position: absolute; inset: 0; display: grid; place-items: center; z-index: 3;
+      background: #eef2f3d9; color: #334155; font-size: 13px; text-align: center; padding: 16px;
+    }
+    .toolbar { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; z-index: 2; }
+    .icon-button { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid #d1dde0; border-radius: 5px; background: #fff; color: #314959; }
+    .icon-button:hover { color: var(--teal); border-color: var(--teal); }
+    .icon-button svg { width: 18px; height: 18px; }
+    .footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px; border-top: 1px solid var(--line); background: #fff; color: var(--muted); font-size: 11px; }
+    #status-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @media (max-width: 760px) {
+      .app { height: auto; min-height: 100dvh; display: flex; flex-direction: column; }
+      .topbar { flex-wrap: wrap; padding: 10px 12px; gap: 8px; height: auto; min-height: 58px; }
+      .path-form { max-width: none; order: 3; flex-basis: 100%; }
+      .workspace { display: flex; flex-direction: column-reverse; }
+      .viewer-area { height: min(62dvh, 560px); min-height: 360px; flex: none; }
+      .sidebar { border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
+      .footer { min-height: 40px; padding: 8px 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
+  </style>
+  <script defer src="./vendor/lucide.min.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true"><i data-lucide="box"></i></span>
+        <span><strong>通用模型查看器</strong><br><small>STL / OBJ / PLY / GLB</small></span>
+      </div>
+      <button id="open-button" class="open-button" type="button"><i data-lucide="folder-open" aria-hidden="true"></i>打开文件</button>
+      <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf" multiple hidden>
+      <form id="path-form" class="path-form">
+        <input id="path-input" type="text" placeholder="模型路径或 URL（绝对路径需先运行 serve.py 并经 http 打开）" aria-label="模型路径或 URL">
+        <button type="submit">加载</button>
+      </form>
+    </header>
+    <main class="workspace">
+      <aside class="sidebar" aria-label="模型控制">
+        <section class="side-section">
+          <h2 class="section-label">零件</h2>
+          <div id="parts-list"><p class="empty-hint">尚未加载模型。点击“打开文件”、拖拽文件到视口，或在上方输入路径。</p></div>
+        </section>
+        <section class="side-section">
+          <h2 class="section-label">爆炸图</h2>
+          <div class="slider-row">
+            <input id="explode-slider" type="range" min="0" max="100" value="0" aria-label="爆炸程度">
+            <output id="explode-output" for="explode-slider">0%</output>
+          </div>
+          <div class="move-row">
+            <span>拖动移动零件</span>
+            <button id="move-toggle" class="toggle-button" type="button" aria-pressed="false" disabled><i data-lucide="move-3d" aria-hidden="true"></i>移动模式</button>
+          </div>
+          <div class="offset-grid">
+            <div><label for="offset-x">X 偏移 mm</label><input id="offset-x" type="number" step="0.5" value="0"></div>
+            <div><label for="offset-y">Y 偏移 mm</label><input id="offset-y" type="number" step="0.5" value="0"></div>
+            <div><label for="offset-z">Z 偏移 mm</label><input id="offset-z" type="number" step="0.5" value="0"></div>
+          </div>
+          <div class="action-row">
+            <button id="reset-part" type="button">复位选中</button>
+            <button id="reset-all" type="button">全部复位</button>
+          </div>
+        </section>
+        <section class="side-section">
+          <h2 class="section-label">选中</h2>
+          <p class="empty-hint" id="selected-name" style="margin:0">未选中零件</p>
+        </section>
+      </aside>
+      <section class="viewer-area" aria-label="三维视口">
+        <div id="viewport"></div>
+        <div class="toolbar">
+          <button id="fit-view" class="icon-button" type="button" title="适配视口" aria-label="适配视口"><i data-lucide="scan"></i></button>
+        </div>
+        <div id="load-state" class="load-state" hidden></div>
+      </section>
+    </main>
+    <footer class="footer">
+      <span id="status-line">未加载模型</span>
+      <span>v1.0.0 · 本地工具 · 不上传文件</span>
+    </footer>
+  </div>
+  <script type="module">
+  </script>
+</body>
+</html>
