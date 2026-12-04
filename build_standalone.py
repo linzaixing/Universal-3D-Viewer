@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import gzip
+import os
 import re
 import shutil
 import subprocess
@@ -16,24 +17,25 @@ ESBUILD_VERSION = "0.28.2"
 
 
 def find_esbuild() -> list[str]:
-    direct = shutil.which("esbuild")
-    if direct:
-        return ["cmd", "/c", direct] if direct.lower().endswith((".cmd", ".bat")) else [direct]
+    node_esbuild = ROOT / "node_modules" / "esbuild" / "bin" / "esbuild"
+    if node_esbuild.is_file():
+        node_bin = shutil.which("node") or "node"
+        return [node_bin, str(node_esbuild)]
     win_exe = ROOT / "node_modules" / "@esbuild" / "win32-x64" / "esbuild.exe"
     if win_exe.is_file():
         return [str(win_exe)]
-    for candidate in sorted((ROOT / "node_modules" / "@esbuild").glob("*/esbuild*")):
-        if candidate.is_file() and candidate.suffix.lower() in (".exe", ""):
-            return [str(candidate)]
-    for ext in (".exe", "", ".cmd"):
+    direct = shutil.which("esbuild")
+    if direct:
+        return ["cmd", "/c", direct] if direct.lower().endswith((".cmd", ".bat")) else [direct]
+    exts = (".exe", ".cmd", ".bat") if os.name == "nt" else ("",)
+    for ext in exts:
         local_bin = ROOT / "node_modules" / ".bin" / f"esbuild{ext}"
         if local_bin.is_file():
             p = str(local_bin)
             return ["cmd", "/c", p] if p.lower().endswith((".cmd", ".bat")) else [p]
-    for candidate in sorted((Path.home() / ".npm" / "_npx").glob("*/node_modules/esbuild/bin/esbuild*")):
+    for candidate in sorted((Path.home() / ".npm" / "_npx").glob("*/node_modules/esbuild/bin/esbuild")):
         if candidate.is_file():
-            p = str(candidate)
-            return ["cmd", "/c", p] if p.lower().endswith((".cmd", ".bat")) else [p]
+            return [str(candidate)]
     npx_bin = shutil.which("npx") or "npx"
     return (["cmd", "/c", npx_bin] if npx_bin.lower().endswith((".cmd", ".bat")) else [npx_bin]) + [
         "--yes", f"esbuild@{ESBUILD_VERSION}"
@@ -47,7 +49,9 @@ def bundle_app() -> str:
         "--bundle", "--format=iife", "--platform=browser", "--target=es2020",
         f"--alias:three={ROOT / 'vendor' / 'three.module.js'}",
     ]
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        command, cwd=ROOT, capture_output=True, encoding="utf-8", errors="strict", check=False
+    )
     if result.returncode:
         raise RuntimeError(f"esbuild failed:\n{result.stderr.strip()}")
     return result.stdout.replace("</script", "<\\/script")
