@@ -17,13 +17,16 @@ ESBUILD_VERSION = "0.28.2"
 
 
 def find_esbuild() -> list[str]:
-    node_esbuild = ROOT / "node_modules" / "esbuild" / "bin" / "esbuild"
-    if node_esbuild.is_file():
-        node_bin = shutil.which("node") or "node"
-        return [node_bin, str(node_esbuild)]
     win_exe = ROOT / "node_modules" / "@esbuild" / "win32-x64" / "esbuild.exe"
     if win_exe.is_file():
         return [str(win_exe)]
+    node_esbuild = ROOT / "node_modules" / "esbuild" / "bin" / "esbuild"
+    if node_esbuild.is_file():
+        magic = node_esbuild.read_bytes()[:4]
+        if magic.startswith(b"\x7fELF") or magic.startswith(b"MZ"):
+            return [str(node_esbuild)]
+        node_bin = shutil.which("node") or "node"
+        return [node_bin, str(node_esbuild)]
     direct = shutil.which("esbuild")
     if direct:
         return ["cmd", "/c", direct] if direct.lower().endswith((".cmd", ".bat")) else [direct]
