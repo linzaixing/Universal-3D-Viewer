@@ -1,29 +1,34 @@
-# 通用模型查看器
+# 通用模型查看器 (Universal Model Viewer)
 
-单文件本地 3D 查看工具：双击 `index.html` 即可使用，不上传任何文件，不依赖构建工具。
+单文件本地 3D 模型与 3DGS 高斯泼溅查看工具：双击 `index.html` 即可离线使用，不上传任何文件，不依赖外部构建服务。
 
-功能清单：
+![效果展示](./screenshots/car.png)
 
-- 载入 STL / OBJ / PLY / GLB（含内嵌 GLTF）：多文件选择、拖拽到视口、或输入路径/URL 加载。
-- 路径加载：浏览器安全模型禁止 `file://` 页面按路径读盘，因此绝对路径加载需先启动本地回环服务：
+## 核心特性
+
+- **多格式支持**：
+  - **3D Gaussian Splatting (3DGS)**：`.ply`（自动识别并支持 SH0–SH4 球谐分级着色、e3nn / COLMAP 轴序切换）、`.splat`、`.spz`（v1–v3）、`.ksplat`、`.sog`（WebP/PNG 压缩高斯与高阶 SH），支持多 3DGS 全局混合排序渲染。
+  - **CAD / 工程与通用网格**：`.step` / `.stp` / `.igs` / `.iges` / `.brep`（内嵌 OCCT WASM 实体解析）、`.stl`、`.obj`（含 `.mtl` 与纹理贴图）、`.glb` / `.gltf`、`.3mf`、`.fbx`（二进制/ASCII）、`.urdf`（运动学树解析与关节滑杆控制）。
+- **工程看图与装配操作**：
+  - 爆炸图：径向/按轴向展开，支持精确距离（mm）输入与确定性防抖；支持单文件 STL 连通体自动拆分。
+  - 自由拖动与历史记录：移动模式下点选拖动或输入 X/Y/Z 偏移；支持单选/全部复位及 `Ctrl+Z` / `Ctrl+Y` 撤销重做。
+  - 视图与测量：透视/正交切换（`P`）、六向标准视角（`0–5`）、3D 坐标轴指示器、线框（`W`）、网格（`G`）、XYZ 剖面切割、两点测距与三点测角（`D`）。
+  - 材质与导出：支持保留原材质/贴图或色板着色切换；支持导出场景为 `.glb` 或带当前 SH 等级的 3DGS `.ply`。
+- **路径加载**：浏览器安全模型禁止 `file://` 页面直接按绝对路径读盘，如需通过路径框加载本地磁盘路径，可启动本地回环服务：
 
   ```bash
-  cd /home/opencode/code/universal-model-viewer
+  cd /path/to/universal_model_viewer
   python3 serve.py            # 默认 http://127.0.0.1:8788/
   ```
 
-  然后在该地址的页面里粘贴绝对路径（如 `/home/opencode/code/balance-bot/cad-final/assembly/balance_bot_assembly.stl`）并点“加载”。服务以 `/__fs__/<路径>` 路由读盘，仅允许网格扩展名，其它扩展名返回 403。双击 `index.html`（file://）时若提交路径，页面会给出上述步骤的覆盖提示；此时仍可用“打开文件”或拖拽载入。
-- 爆炸图：滑杆 0–100%，按零件质心相对装配中心的方向展开。
-- 自由拖动零件：移动模式下点选零件并在视口内拖拽（相机平面投影），或用 X/Y/Z 偏移输入；支持单选复位与全部复位。
-- 零件清单：显隐开关、色标、点选；状态栏显示零件数、三角面数与包围盒尺寸（mm）。
-- 相机：轨道旋转/缩放/平移，适配视口按钮。
+  然后在该地址页面中输入本地路径并点击“加载”。服务通过 `/__fs__/<路径>` 仅放行模型/纹理扩展名，其它文件返回 `403`。
 
-运行与重新构建：
+## 构建与测试
 
 ```bash
-python3 build_standalone.py          # 由 index.template.html + src/app.js 生成单文件 index.html
-python3 serve.py --port 8788         # 可选：启用路径加载的本地回环服务
-PYTHONPATH=<含 playwright 的环境> python3 -m unittest tests.test_universal_viewer -v
+python3 build_standalone.py          # 打包生成自包含单文件 index.html
+python3 serve.py --port 8788         # 可选：启动支持路径加载的本地回环服务
+python3 -m unittest tests.test_universal_viewer -v
 ```
 
-技术栈：Three.js 0.185.1（vendored）、esbuild 打包、Lucide 图标；测试用 Playwright + Chromium 验证真实 WebGL 渲染、爆炸与拖拽行为。`tests/fixtures/` 为小型测试网格。
+技术栈：Three.js 0.185.1（vendored）、occt-import-js（WASM）、WebGL2 GLSL3 3DGS 渲染管线 + Web Worker 异步基数排序、esbuild 打包、Lucide 图标；测试使用 Playwright + Chromium 端到端验证。
