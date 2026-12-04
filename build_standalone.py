@@ -19,13 +19,15 @@ def find_esbuild() -> list[str]:
     direct = shutil.which("esbuild")
     if direct:
         return [direct]
-    local_bin = ROOT / "node_modules" / ".bin" / "esbuild"
-    if local_bin.is_file():
-        return [str(local_bin)]
-    for candidate in sorted((Path.home() / ".npm" / "_npx").glob("*/node_modules/esbuild/bin/esbuild")):
+    for ext in (".cmd", ".exe", ""):
+        local_bin = ROOT / "node_modules" / ".bin" / f"esbuild{ext}"
+        if local_bin.is_file():
+            return [str(local_bin)]
+    for candidate in sorted((Path.home() / ".npm" / "_npx").glob("*/node_modules/esbuild/bin/esbuild*")):
         if candidate.is_file():
             return [str(candidate)]
-    return ["npx", "--offline", "--yes", f"esbuild@{ESBUILD_VERSION}"]
+    npx_bin = shutil.which("npx") or "npx"
+    return [npx_bin, "--yes", f"esbuild@{ESBUILD_VERSION}"]
 
 
 def bundle_app() -> str:

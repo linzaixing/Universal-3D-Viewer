@@ -31,8 +31,9 @@ jobs:
 
       - name: Build Tauri Windows Installer & Executable
         run: |
+          npm install --no-save esbuild@0.28.2 @tauri-apps/cli@2
           python build_standalone.py --output dist/index.html
-          npx --yes @tauri-apps/cli@2 build --bundles nsis
+          npx tauri build --bundles nsis
 
       - name: Collect Windows Artifacts
         shell: pwsh
@@ -86,8 +87,9 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
+          npm install --no-save esbuild@0.28.2 @tauri-apps/cli@2
           python3 build_standalone.py --output dist/index.html
-          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+          npx tauri build --bundles deb,appimage
 
       - name: Collect & Smoke-Check Linux Artifacts
         run: |
