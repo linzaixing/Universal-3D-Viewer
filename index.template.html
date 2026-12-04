@@ -107,11 +107,30 @@
       position: absolute; inset: 0; display: grid; place-items: center; z-index: 3;
       background: #eef2f3d9; color: #334155; font-size: 13px; text-align: center; padding: 16px;
     }
-    .toolbar { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; z-index: 2; }
-    .icon-button { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid #d1dde0; border-radius: 5px; background: #fff; color: #314959; }
+    .toolbar { position: absolute; top: 12px; right: 12px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; z-index: 2; max-width: calc(100% - 24px); }
+    .icon-button { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid #d1dde0; border-radius: 5px; background: #fff; color: #314959; font-size: 11px; font-weight: 700; }
     .icon-button:hover { color: var(--teal); border-color: var(--teal); }
-    .icon-button svg { width: 18px; height: 18px; }
+    .icon-button svg { width: 17px; height: 17px; }
     .icon-button[aria-pressed="true"] { color: #076d70; border-color: var(--teal); background: #e9f5f4; }
+    .view-strip {
+      position: absolute; top: 12px; left: 12px; z-index: 2; display: flex; gap: 3px;
+      background: rgba(255,255,255,0.9); border: 1px solid #d1dde0; border-radius: 5px; padding: 3px;
+    }
+    .view-strip button {
+      height: 26px; padding: 0 7px; border: 0; border-radius: 3px; background: transparent; color: #37546a; font-size: 11px; font-weight: 600;
+    }
+    .view-strip button:hover { background: #e9f5f4; color: #076d70; }
+    #axis-gizmo {
+      position: absolute; left: 12px; bottom: 12px; z-index: 2;
+      width: 78px; height: 78px; border-radius: 50%;
+      background: rgba(255,255,255,0.78); border: 1px solid #d1dde0; cursor: pointer;
+    }
+    .clip-grid { display: grid; gap: 6px; margin-top: 8px; }
+    .clip-row { display: grid; grid-template-columns: 20px 1fr 1fr; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+    .clip-row input[type="range"] { width: 100%; accent-color: var(--teal); height: 18px; }
+    .urdf-joint-row { display: grid; gap: 3px; margin-bottom: 8px; font-size: 11px; }
+    .urdf-joint-head { display: flex; justify-content: space-between; color: var(--ink); }
+    .urdf-joint-row input[type="range"] { width: 100%; accent-color: var(--teal); }
     .viewport-hint {
       position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2;
       max-width: calc(100% - 24px); padding: 6px 12px; border-radius: 999px;
@@ -145,10 +164,10 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"><i data-lucide="box"></i></span>
-        <span><strong>通用模型查看器</strong><br><small>STL / OBJ / PLY / GLB / 3DGS SH4</small></span>
+        <span><strong>通用模型查看器</strong><br><small>STL / OBJ / PLY / GLB / 3MF / FBX / STEP / URDF / 3DGS</small></span>
       </div>
       <button id="open-button" class="open-button" type="button" title="选择本地文件添加到当前场景"><i data-lucide="folder-open" aria-hidden="true"></i>添加文件</button>
-      <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf" multiple hidden>
+      <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf,.splat,.spz,.ksplat,.sog,.3mf,.fbx,.urdf,.step,.stp,.igs,.iges,.brep,.mtl,.png,.jpg,.jpeg,.webp" multiple hidden>
       <form id="path-form" class="path-form">
         <input id="path-input" type="text" placeholder="模型路径或 URL（绝对路径需先运行 serve.py 并经 http 打开）" aria-label="模型路径或 URL">
         <button type="submit">加载</button>
@@ -199,10 +218,55 @@
             <div><label for="offset-z">Z 偏移 mm</label><input id="offset-z" type="number" step="0.5" value="0"></div>
           </div>
           <div class="action-row">
+            <button id="undo-btn" type="button" title="撤销 (Ctrl+Z)" disabled>撤销</button>
+            <button id="redo-btn" type="button" title="重做 (Ctrl+Y)" disabled>重做</button>
+          </div>
+          <div class="action-row">
             <button id="reset-part" type="button">复位选中</button>
             <button id="delete-part" type="button">删除选中</button>
             <button id="reset-all" type="button">全部复位</button>
             <button id="clear-model" type="button">清空全部</button>
+          </div>
+        </section>
+        <section class="side-section" id="urdf-section" hidden>
+          <h2 class="section-label">URDF 关节控制</h2>
+          <div id="urdf-joints-list"></div>
+        </section>
+        <section class="side-section">
+          <h2 class="section-label">材质、视图与剖切</h2>
+          <div class="explode-meta" style="margin-top:0;">
+            <div>
+              <label for="material-mode">网格材质</label>
+              <select id="material-mode">
+                <option value="original" selected>保留原材质 / 贴图</option>
+                <option value="palette">零件色板着色</option>
+              </select>
+            </div>
+            <div>
+              <label for="sh-convention">3DGS SH 轴序</label>
+              <select id="sh-convention">
+                <option value="0" selected>e3nn (PanSplat)</option>
+                <option value="1">标准 3DGS (COLMAP)</option>
+              </select>
+            </div>
+          </div>
+          <div class="move-row">
+            <span>XYZ 剖面切割</span>
+            <button id="clip-toggle" class="toggle-button" type="button" aria-pressed="false">启用剖切</button>
+          </div>
+          <div id="clip-controls" class="clip-grid" hidden>
+            <div class="clip-row"><span>X</span><input id="clip-xmin" type="range" min="0" max="100" value="0" aria-label="X 最小剖切"><input id="clip-xmax" type="range" min="0" max="100" value="100" aria-label="X 最大剖切"></div>
+            <div class="clip-row"><span>Y</span><input id="clip-ymin" type="range" min="0" max="100" value="0" aria-label="Y 最小剖切"><input id="clip-ymax" type="range" min="0" max="100" value="100" aria-label="Y 最大剖切"></div>
+            <div class="clip-row"><span>Z</span><input id="clip-zmin" type="range" min="0" max="100" value="0" aria-label="Z 最小剖切"><input id="clip-zmax" type="range" min="0" max="100" value="100" aria-label="Z 最大剖切"></div>
+          </div>
+          <div class="move-row">
+            <span>两点测距 / 测角</span>
+            <button id="measure-clear" class="toggle-button" type="button">清除标尺</button>
+          </div>
+          <div id="measure-output" class="sh-pipeline-badge" hidden></div>
+          <div class="action-row">
+            <button id="export-glb" type="button">导出 GLB</button>
+            <button id="export-ply" type="button">导出 3DGS PLY</button>
           </div>
         </section>
         <section class="side-section">
@@ -213,12 +277,25 @@
       </aside>
       <section class="viewer-area" aria-label="三维视口">
         <div id="viewport"></div>
+        <div class="view-strip" id="view-strip" role="group" aria-label="标准视角">
+          <button type="button" data-view="iso" title="等轴测 (0)">等轴</button>
+          <button type="button" data-view="front" title="前视图 (1)">前</button>
+          <button type="button" data-view="back" title="后视图 (2)">后</button>
+          <button type="button" data-view="left" title="左视图 (3)">左</button>
+          <button type="button" data-view="right" title="右视图 (4)">右</button>
+          <button type="button" data-view="top" title="顶视图 (5)">顶</button>
+        </div>
         <div class="toolbar">
+          <button id="proj-toggle" class="icon-button" type="button" title="切换透视 / 正交投影 (P)" aria-label="切换正交投影" aria-pressed="false">透</button>
+          <button id="wireframe-toggle" class="icon-button" type="button" title="线框模式 (W)" aria-label="线框模式" aria-pressed="false"><i data-lucide="grid-3x3"></i></button>
+          <button id="grid-toggle" class="icon-button" type="button" title="显示或隐藏参考网格 (G)" aria-label="参考网格" aria-pressed="true"><i data-lucide="hash"></i></button>
+          <button id="measure-toggle" class="icon-button" type="button" title="两点测距 / 三点测角 (D)" aria-label="测距工具" aria-pressed="false"><i data-lucide="ruler"></i></button>
           <button id="toggle-help" class="icon-button" type="button" title="显示或隐藏操作说明 (?)" aria-label="操作说明" aria-pressed="true"><i data-lucide="circle-help"></i></button>
           <button id="fit-view" class="icon-button" type="button" title="适配视口 (F)" aria-label="适配视口"><i data-lucide="scan"></i></button>
         </div>
+        <canvas id="axis-gizmo" width="156" height="156" title="点击切换到等轴视角"></canvas>
         <div id="viewport-hint" class="viewport-hint" role="note" aria-label="操作说明">
-          左键拖动旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>R</kbd> 复位 · <kbd>M</kbd> 移动 · <kbd>H</kbd> 显隐 · <kbd>Del</kbd> 删除
+          左键拖动旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>P</kbd> 正交 · <kbd>1-5</kbd> 视角 · <kbd>D</kbd> 测距 · <kbd>M</kbd> 移动 · <kbd>Ctrl+Z</kbd> 撤销
         </div>
         <div id="load-state" class="load-state" hidden></div>
       </section>

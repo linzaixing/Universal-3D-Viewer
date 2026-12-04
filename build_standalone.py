@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -12,9 +15,22 @@ TEMPLATE = ROOT / "index.template.html"
 ESBUILD_VERSION = "0.28.2"
 
 
+def find_esbuild() -> list[str]:
+    direct = shutil.which("esbuild")
+    if direct:
+        return [direct]
+    local_bin = ROOT / "node_modules" / ".bin" / "esbuild"
+    if local_bin.is_file():
+        return [str(local_bin)]
+    for candidate in sorted((Path.home() / ".npm" / "_npx").glob("*/node_modules/esbuild/bin/esbuild")):
+        if candidate.is_file():
+            return [str(candidate)]
+    return ["npx", "--offline", "--yes", f"esbuild@{ESBUILD_VERSION}"]
+
+
 def bundle_app() -> str:
     command = [
-        "npx", "--yes", f"esbuild@{ESBUILD_VERSION}",
+        *find_esbuild(),
         str(ROOT / "src" / "app.js"),
         "--bundle", "--format=iife", "--platform=browser", "--target=es2020",
         f"--alias:three={ROOT / 'vendor' / 'three.module.js'}",
@@ -27,12 +43,25 @@ def bundle_app() -> str:
 
 def build_standalone(output_path: Path = ROOT / "index.html") -> Path:
     template = TEMPLATE.read_text(encoding="utf-8")
-    lucide = (ROOT / "vendor" / "lucide.min.js").read_text(encoding="utf-8")
-    lucide = lucide.replace("</script", "<\\/script")
+    lucide = (ROOT / "vendor" / "lucide.min.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
+    occt_js_path = ROOT / "vendor" / "occt" / "occt-import-js.js"
+    occt_wasm_path = ROOT / "vendor" / "occt" / "occt-import-js.wasm"
+    occt_tags = ""
+    if occt_js_path.is_file() and occt_wasm_path.is_file():
+        occt_js = occt_js_path.read_text(encoding="utf-8").replace("</script", "<\\/script")
+        occt_gz = gzip.compress(occt_wasm_path.read_bytes(), compresslevel=9, mtime=0)
+        occt_b64 = base64.b64encode(occt_gz).decode("ascii")
+        occt_tags = (
+            f'<script id="occt-wasm-gz-b64" type="text/plain">{occt_b64}</script>\n'
+            f"<script>{occt_js}</script>\n"
+        )
     template = template.replace(
         '<script defer src="./vendor/lucide.min.js"></script>', ""
     )
-    scripts = f"<script>{lucide}</script>\n<script>{bundle_app()}</script>\n"
+    template = template.replace(
+        '<script defer src="./vendor/occt/occt-import-js.js"></script>', ""
+    )
+    scripts = f"<script>{lucide}</script>\n{occt_tags}<script>{bundle_app()}</script>\n"
     document = template.replace("<script type=\"module\">\n  </script>", scripts)
     if scripts not in document:
         raise ValueError("template module placeholder not replaced")

@@ -1,5 +1,7 @@
 """End-to-end checks for the standalone universal model viewer."""
 
+import gzip
+import json
 import math
 import struct
 import tempfile
@@ -8,6 +10,8 @@ import unittest
 import urllib.error
 import urllib.request
 import urllib.parse
+import zipfile
+import zlib
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -25,6 +29,153 @@ FIXTURES = ROOT / "tests" / "fixtures"
 
 def distance(first, second):
     return math.dist(first, second)
+
+
+def make_rgba_png(width, height, pixels):
+    """Create a minimal RGBA PNG from a list of (r, g, b, a) tuples."""
+    raw_rows = bytearray()
+    for y in range(height):
+        raw_rows.append(0)  # filter type 0
+        for x in range(width):
+            r, g, b, a = pixels[y * width + x]
+            raw_rows.extend((r & 255, g & 255, b & 255, a & 255))
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw_rows))) + chunk(b"IEND", b"")
+
+
+def write_test_splat(path):
+    # Two splats at (-1,0,0) red and (1,0,0) green
+    rows = []
+    for px, rgb in ((-1.0, (240, 20, 20)), (1.0, (20, 240, 20))):
+        rows.append(struct.pack("<6f8B", px, 0.0, 0.0, 0.2, 0.2, 0.2, rgb[0], rgb[1], rgb[2], 240, 255, 128, 128, 128))
+    path.write_bytes(b"".join(rows))
+
+
+def write_test_spz_v2(path):
+    # SPZ v2 gzipped, count=2, shDegree=0, fractionalBits=12
+    header = struct.pack("<3I4B", 0x5053474E, 2, 2, 0, 12, 0, 0)
+    pos = bytearray()
+    for px in (-1.5, 1.5):
+        for v in (px, 0.0, 0.0):
+            iv = int(round(v * (1 << 12))) & 0xFFFFFF
+            pos.extend((iv & 0xFF, (iv >> 8) & 0xFF, (iv >> 16) & 0xFF))
+    alphas = bytes([240, 240])
+    colors = bytes([240, 20, 20, 20, 240, 20])
+    scales = bytes([128, 128, 128, 128, 128, 128])
+    rots = bytes([128, 128, 128, 128, 128, 128])
+    path.write_bytes(gzip.compress(header + bytes(pos) + alphas + colors + scales + rots))
+
+
+def write_test_ksplat(path):
+    # Compression mode 0, 1 section, 2 splats
+    main_hdr = bytearray(4096)
+    struct.pack_into("<II", main_hdr, 4, 1, 0)  # maxSections=1
+    struct.pack_into("<IHBB", main_hdr, 16, 2, 0, 0, 0)  # totalSplats=2, compMode=0, shDeg=0
+    sec_hdr = bytearray(1024)
+    splat_bytes = 44
+    struct.pack_into("<I", sec_hdr, 0, 2)  # secCount=2
+    struct.pack_into("<I", sec_hdr, 8, 256)
+    struct.pack_into("<I", sec_hdr, 40, 0)  # bucketsMetaBytes=0
+    struct.pack_into("<I", sec_hdr, 44, 2 * splat_bytes)
+    body = bytearray()
+    for px, rgb in ((-1.2, (25, 25, 240)), (1.2, (240, 240, 25))):
+        body.extend(struct.pack("<10f4B", px, 0.0, 0.0, 0.25, 0.25, 0.25, 1.0, 0.0, 0.0, 0.0, rgb[0], rgb[1], rgb[2], 240))
+    path.write_bytes(bytes(main_hdr) + bytes(sec_hdr) + bytes(body))
+
+
+def write_test_sog(path):
+    meta = {
+        "count": 2,
+        "means": {"mins": [-2.0, -1.0, -1.0], "maxs": [2.0, 1.0, 1.0], "files": ["means_l.png", "means_u.png"]},
+        "quats": {"files": ["quats.png"]},
+        "scales": {"mins": [-2.0, -2.0, -2.0], "maxs": [0.0, 0.0, 0.0], "files": ["scales.png"]},
+        "sh0": {"files": ["sh0.png"]},
+    }
+    # Encode normalized positions (0.25 -> -1.0, 0.75 -> +1.0)
+    u16_a = [int(0.25 * 65535), int(0.5 * 65535), int(0.5 * 65535)]
+    u16_b = [int(0.75 * 65535), int(0.5 * 65535), int(0.5 * 65535)]
+    means_l = make_rgba_png(2, 1, [(u16_a[0] & 255, u16_a[1] & 255, u16_a[2] & 255, 255),
+                                    (u16_b[0] & 255, u16_b[1] & 255, u16_b[2] & 255, 255)])
+    means_u = make_rgba_png(2, 1, [((u16_a[0] >> 8) & 255, (u16_a[1] >> 8) & 255, (u16_a[2] >> 8) & 255, 255),
+                                    ((u16_b[0] >> 8) & 255, (u16_b[1] >> 8) & 255, (u16_b[2] >> 8) & 255, 255)])
+    quats = make_rgba_png(2, 1, [(128, 128, 128, 252), (128, 128, 128, 252)])
+    scales = make_rgba_png(2, 1, [(80, 80, 80, 255), (80, 80, 80, 255)])
+    sh0 = make_rgba_png(2, 1, [(230, 30, 30, 240), (30, 230, 30, 240)])
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("meta.json", json.dumps(meta))
+        zf.writestr("means_l.png", means_l)
+        zf.writestr("means_u.png", means_u)
+        zf.writestr("quats.png", quats)
+        zf.writestr("scales.png", scales)
+        zf.writestr("sh0.png", sh0)
+
+
+def write_test_3mf(path):
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <basematerials id="1">
+      <base name="Red" displaycolor="#E63946" />
+      <base name="Teal" displaycolor="#0B8888" />
+    </basematerials>
+    <object id="2" type="model" name="colored_block" pid="1" pindex="1">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="10" y="10" z="0"/><vertex x="0" y="10" z="0"/>
+          <vertex x="0" y="0" z="10"/><vertex x="10" y="0" z="10"/><vertex x="10" y="10" z="10"/><vertex x="0" y="10" z="10"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="2" pid="1" p1="0"/><triangle v1="0" v2="2" v3="3" pid="1" p1="0"/>
+          <triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="1" v2="2" v3="6"/><triangle v1="1" v2="6" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/><triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="3" v2="0" v3="4"/><triangle v1="3" v2="4" v3="7"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></build>
+</model>"""
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("3D/3dmodel.model", xml)
+
+
+def write_test_fbx_ascii(path):
+    path.write_text("""
+; FBX 7.4.0 project file
+Objects:  {
+    Geometry: 1001, "Geometry::TestTetra", "Mesh" {
+        Vertices: *12 {
+            a: 0,0,0, 10,0,0, 0,10,0, 0,0,10
+        }
+        PolygonVertexIndex: *12 {
+            a: 0,1,-3, 0,2,-4, 0,3,-2, 1,2,-4
+        }
+    }
+}
+""", encoding="utf-8")
+
+
+def write_test_urdf(path):
+    path.write_text("""<?xml version="1.0"?>
+<robot name="mini_arm">
+  <link name="base_link">
+    <visual><geometry><box size="0.2 0.2 0.1"/></geometry><material name="blue"><color rgba="0.1 0.4 0.8 1"/></material></visual>
+  </link>
+  <link name="arm_link">
+    <visual><origin xyz="0 0 0.15"/><geometry><cylinder radius="0.03" length="0.3"/></geometry><material name="orange"><color rgba="0.9 0.5 0.1 1"/></material></visual>
+  </link>
+  <joint name="shoulder" type="revolute">
+    <parent link="base_link"/><child link="arm_link"/>
+    <origin xyz="0 0 0.05"/><axis xyz="0 1 0"/>
+    <limit lower="-1.57" upper="1.57" effort="10" velocity="1"/>
+  </joint>
+</robot>""", encoding="utf-8")
 
 
 class UniversalViewerTests(unittest.TestCase):
@@ -295,6 +446,230 @@ class UniversalViewerTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_compressed_3dgs_formats_and_global_compositor(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            splat_p = td / "a.splat"
+            spz_p = td / "b.spz"
+            ksplat_p = td / "c.ksplat"
+            sog_p = td / "d.sog"
+            write_test_splat(splat_p)
+            write_test_spz_v2(spz_p)
+            write_test_ksplat(ksplat_p)
+            write_test_sog(sog_p)
+
+            errors = []
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(
+                    headless=True,
+                    args=["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader"],
+                )
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(self.standalone.resolve().as_uri())
+
+                # Load all 4 compressed 3DGS formats together into GlobalSplatCompositor
+                page.set_input_files("#file-input", [str(splat_p), str(spz_p), str(ksplat_p), str(sog_p)])
+                page.wait_for_function("window.viewerDebug.partCount() === 4", timeout=20000)
+                for fn in ("a.splat", "b.spz", "c.ksplat", "d.sog"):
+                    self.assertTrue(page.evaluate(f"window.viewerDebug.isGaussianPart({json.dumps(fn)})"))
+
+                # Toggle SH convention & Orthographic projection on 3DGS
+                page.evaluate("window.viewerDebug.setShConvention(1)")
+                page.keyboard.press("p")
+                self.assertTrue(page.evaluate("window.viewerDebug.isOrtho()"))
+                page.wait_for_timeout(150)
+
+                # Verify WebGL2 draws non-background pixels cleanly without GL error
+                gl_check = page.evaluate("""() => {
+                    const c = document.querySelector('#viewport canvas');
+                    const gl = c.getContext('webgl2');
+                    const data = new Uint8Array(c.width * c.height * 4);
+                    gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, data);
+                    let nonBg = 0;
+                    for (let i = 0; i < data.length; i += 4) {
+                        if (Math.abs(data[i] - 238) > 15 || Math.abs(data[i+1] - 242) > 15 || Math.abs(data[i+2] - 243) > 15) nonBg++;
+                    }
+                    return { nonBg, err: gl.getError() };
+                }""")
+                self.assertEqual(gl_check["err"], 0)
+                self.assertGreater(gl_check["nonBg"], 50)
+
+                # Export Gaussian PLY header starts with "ply\n"
+                ply_head = bytes(page.evaluate("window.viewerDebug.exportPlyBytes('a.splat')"))
+                self.assertTrue(ply_head.startswith(b"ply\n"))
+
+                # Large .sog (>50k splats) with WebP textures + rotation settle check: must render full count
+                large_count = 50000
+                large_sog = td / "large.sog"
+                large_meta = {
+                    "version": 2,
+                    "count": large_count,
+                    "means": {"mins": [-1.0, -1.0, -1.0], "maxs": [1.0, 1.0, 1.0], "files": ["means_l.png", "means_u.png"]},
+                    "quats": {"files": ["quats.png"]},
+                    "scales": {"mins": [-3.0, -3.0, -3.0], "maxs": [-2.0, -2.0, -2.0], "files": ["scales.png"]},
+                    "sh0": {"files": ["sh0.png"]},
+                }
+                w, h = 250, 200
+                px_ml = [(0, 128, 128, 255)] * (w * h)
+                px_mu = [(int((i / large_count) * 255), 128, 128, 255) for i in range(w * h)]
+                px_q = [(128, 128, 128, 252)] * (w * h)
+                px_s = [(128, 128, 128, 255)] * (w * h)
+                px_c = [(200, 100, 50, 220)] * (w * h)
+                with zipfile.ZipFile(large_sog, "w") as zf:
+                    zf.writestr("meta.json", json.dumps(large_meta))
+                    zf.writestr("means_l.png", make_rgba_png(w, h, px_ml))
+                    zf.writestr("means_u.png", make_rgba_png(w, h, px_mu))
+                    zf.writestr("quats.png", make_rgba_png(w, h, px_q))
+                    zf.writestr("scales.png", make_rgba_png(w, h, px_s))
+                    zf.writestr("sh0.png", make_rgba_png(w, h, px_c))
+
+                page.locator("#clear-model").click()
+                page.wait_for_function("window.viewerDebug.partCount() === 0", timeout=10000)
+                page.set_input_files("#file-input", [str(large_sog)])
+                page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
+                page.wait_for_timeout(200)
+                self.assertEqual(page.evaluate("window.viewerDebug.splatInstanceCount()"), large_count)
+                # Rotate camera via mouse drag and wait for settle
+                page.mouse.move(640, 400)
+                page.mouse.down()
+                page.mouse.move(840, 320, steps=12)
+                page.mouse.up()
+                page.wait_for_timeout(500)
+                self.assertEqual(page.evaluate("window.viewerDebug.splatInstanceCount()"), large_count)
+
+                self.assertFalse(errors, errors)
+                browser.close()
+
+    def test_cad_engineering_formats_and_urdf(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            tex_p = td / "tex.png"
+            tex_p.write_bytes(make_rgba_png(2, 2, [(200, 40, 40, 255)] * 4))
+            mtl_p = td / "mat.mtl"
+            mtl_p.write_text("newmtl RedMat\nKd 0.9 0.1 0.1\nmap_Kd tex.png\n", encoding="utf-8")
+            obj_p = td / "textured.obj"
+            obj_p.write_text(
+                "mtllib mat.mtl\nusemtl RedMat\n"
+                "v 0 0 0\nv 5 0 0\nv 0 5 0\n"
+                "vt 0 0\nvt 1 0\nvt 0 1\n"
+                "f 1/1 2/2 3/3\n",
+                encoding="utf-8",
+            )
+            mf_p = td / "block.3mf"
+            write_test_3mf(mf_p)
+            fbx_p = td / "tetra.fbx"
+            write_test_fbx_ascii(fbx_p)
+            urdf_p = td / "arm.urdf"
+            write_test_urdf(urdf_p)
+
+            occt_testfiles = Path("/home/opencode/.tmp/opencode/balance-bot-conversion-research/occt/package/test/testfiles")
+            step_p = occt_testfiles / "rounded-cube" / "rounded-cube.step"
+            igs_p = occt_testfiles / "cube-10x10mm" / "Cube 10x10.igs"
+            brep_p = occt_testfiles / "cax-if-brep" / "as1_pe_203.brep"
+
+            errors = []
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(
+                    headless=True,
+                    args=["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader"],
+                )
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(self.standalone.resolve().as_uri())
+
+                # OBJ + MTL + PNG companion
+                page.set_input_files("#file-input", [str(obj_p), str(mtl_p), str(tex_p)])
+                page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
+
+                # 3MF + FBX + URDF
+                page.set_input_files("#file-input", [str(mf_p), str(fbx_p), str(urdf_p)])
+                page.wait_for_function("window.viewerDebug.partCount() === 4", timeout=20000)
+                self.assertEqual(page.evaluate("window.viewerDebug.urdfJointCount()"), 1)
+                self.assertFalse(page.locator("#urdf-section").is_hidden())
+                self.assertTrue(page.evaluate("window.viewerDebug.setUrdfJointValue(0, 0.75)"))
+
+                # Export GLB and verify magic header "glTF"
+                glb_head = bytes(page.evaluate("window.viewerDebug.exportGlbBytes()"))
+                self.assertTrue(glb_head.startswith(b"glTF"))
+
+                # OCCT WASM STEP / IGES / BREP if testfiles exist
+                cad_files = [str(p) for p in (step_p, igs_p, brep_p) if p.is_file()]
+                if cad_files:
+                    page.locator("#clear-model").click()
+                    page.wait_for_function("window.viewerDebug.partCount() === 0", timeout=10000)
+                    page.set_input_files("#file-input", cad_files)
+                    page.wait_for_function("document.body.dataset.viewerReady === 'true' && document.getElementById('load-state').hidden && window.viewerDebug.partCount() >= 3", timeout=40000)
+                    self.assertGreaterEqual(page.evaluate("window.viewerDebug.partCount()"), len(cad_files))
+
+                self.assertFalse(errors, errors)
+                browser.close()
+
+    def test_engineering_tools_views_clipping_measure_undo(self):
+        errors = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                headless=True,
+                args=["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader"],
+            )
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(self.standalone.resolve().as_uri())
+            page.set_input_files("#file-input", [str(FIXTURES / "cube_a.stl"), str(FIXTURES / "cube_b.stl")])
+            page.wait_for_function("window.viewerDebug.partCount() === 2", timeout=20000)
+
+            # Standard views + Ortho + Wireframe + Grid + Axis Gizmo
+            for key in ("1", "2", "3", "4", "5", "0"):
+                page.keyboard.press(key)
+            page.keyboard.press("p")
+            self.assertTrue(page.evaluate("window.viewerDebug.isOrtho()"))
+            page.keyboard.press("p")
+            self.assertFalse(page.evaluate("window.viewerDebug.isOrtho()"))
+            page.keyboard.press("w")
+            page.keyboard.press("g")
+            page.wait_for_timeout(100)
+            gizmo_non_empty = page.evaluate("""() => {
+                const c = document.getElementById('axis-gizmo');
+                const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                let hits = 0;
+                for (let i = 3; i < d.length; i += 4) if (d[i] > 0) hits++;
+                return hits;
+            }""")
+            self.assertGreater(gizmo_non_empty, 100)
+
+            # Material mode toggle
+            page.evaluate("window.viewerDebug.setMaterialMode('palette')")
+            page.evaluate("window.viewerDebug.setMaterialMode('original')")
+
+            # Section clipping
+            page.evaluate("window.viewerDebug.setClipActive(true)")
+            page.evaluate("window.viewerDebug.setClipAxis('x', 20, 80)")
+            page.evaluate("window.viewerDebug.setClipActive(false)")
+
+            # Measurement (2-point distance and 3-point 90 deg angle)
+            page.evaluate("window.viewerDebug.addMeasurePoint(0, 0, 0)")
+            page.evaluate("window.viewerDebug.addMeasurePoint(10, 0, 0)")
+            self.assertIn("10.00 mm", page.evaluate("window.viewerDebug.measureText()"))
+            page.evaluate("window.viewerDebug.addMeasurePoint(10, 10, 0)")
+            self.assertIn("90.0°", page.evaluate("window.viewerDebug.measureText()"))
+
+            # Undo / Redo via keyboard
+            c_before = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
+            page.get_by_role("button", name="cube_b.stl", exact=True).click()
+            page.locator("#offset-x").fill("15")
+            page.locator("#offset-x").dispatch_event("change")
+            c_moved = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
+            self.assertGreater(distance(c_before, c_moved), 10.0)
+            page.evaluate("window.viewerDebug.undo()")
+            c_undone = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
+            self.assertLess(distance(c_before, c_undone), 1e-4)
+            page.evaluate("window.viewerDebug.redo()")
+            c_redone = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
+            self.assertLess(distance(c_moved, c_redone), 1e-4)
+
+            self.assertFalse(errors, errors)
+            browser.close()
 
 
 if __name__ == "__main__":

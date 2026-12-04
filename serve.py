@@ -13,7 +13,13 @@ import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ALLOWED_SUFFIXES = {".stl", ".obj", ".ply", ".glb", ".gltf", ".json", ".mtl"}
+ALLOWED_SUFFIXES = {
+    ".stl", ".obj", ".ply", ".glb", ".gltf", ".json", ".mtl",
+    ".splat", ".spz", ".ksplat", ".sog",
+    ".3mf", ".fbx", ".urdf",
+    ".step", ".stp", ".igs", ".iges", ".brep",
+    ".png", ".jpg", ".jpeg", ".webp",
+}
 
 
 class ViewerHandler(SimpleHTTPRequestHandler):

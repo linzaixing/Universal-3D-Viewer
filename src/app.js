@@ -1,20 +1,34 @@
 import * as THREE from "three";
 import { OrbitControls } from "../vendor/controls/OrbitControls.js";
 import { STLLoader } from "../vendor/loaders/STLLoader.js";
-import { OBJLoader } from "../vendor/loaders/OBJLoader.js";
 import { PLYLoader } from "../vendor/loaders/PLYLoader.js";
 import { GLTFLoader } from "../vendor/loaders/GLTFLoader.js";
+import {
+  GlobalSplatCompositor,
+  describeShPipeline,
+  encodeGaussianPly,
+  parseGaussianPly,
+  parseKsplatFile,
+  parsePlyHeader,
+  parseSogFile,
+  parseSplatFile,
+  parseSpzFile,
+} from "./splat_engine.js";
+import {
+  exportMeshPartsToGlb,
+  parse3mfFile,
+  parseCadOcctFile,
+  parseFbxFile,
+  parseObjWithMtl,
+  parseUrdfFile,
+} from "./formats_cad.js";
 
 const PALETTE = ["#0b8888", "#e59b39", "#4c809f", "#bd7559", "#7c6bb0",
   "#5d9c59", "#c05661", "#64748b", "#2f8f83", "#a3702d"];
-const LOADERS = {
-  ".stl": new STLLoader(),
-  ".obj": new OBJLoader(),
-  ".ply": new PLYLoader(),
-  ".glb": new GLTFLoader(),
-  ".gltf": new GLTFLoader(),
-};
-const SH_C0 = 0.28209479177387814;
+const COMPANION_EXTS = new Set([".mtl", ".png", ".jpg", ".jpeg", ".webp"]);
+const stlLoader = new STLLoader();
+const plyLoader = new PLYLoader();
+const gltfLoader = new GLTFLoader();
 
 const viewport = document.getElementById("viewport");
 const partsList = document.getElementById("parts-list");
@@ -27,20 +41,54 @@ const explodeMaxInput = document.getElementById("explode-max");
 const explodeModeSelect = document.getElementById("explode-mode");
 const splitPartsButton = document.getElementById("split-parts");
 const moveToggle = document.getElementById("move-toggle");
+const materialModeSelect = document.getElementById("material-mode");
+const shConventionSelect = document.getElementById("sh-convention");
+const clipToggle = document.getElementById("clip-toggle");
+const clipControls = document.getElementById("clip-controls");
+const measureToggle = document.getElementById("measure-toggle");
+const measureOutput = document.getElementById("measure-output");
+const projToggle = document.getElementById("proj-toggle");
+const wireframeToggle = document.getElementById("wireframe-toggle");
+const gridToggle = document.getElementById("grid-toggle");
+const undoBtn = document.getElementById("undo-btn");
+const redoBtn = document.getElementById("redo-btn");
+const urdfSection = document.getElementById("urdf-section");
+const urdfJointsList = document.getElementById("urdf-joints-list");
+const axisCanvas = document.getElementById("axis-gizmo");
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color("#eef2f3");
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 20000);
-const controls = new OrbitControls(camera, renderer.domElement);
+renderer.localClippingEnabled = false;
+
+const perspCam = new THREE.PerspectiveCamera(40, 1, 0.05, 20000);
+const orthoCam = new THREE.OrthographicCamera(-50, 50, 50, -50, 0.05, 20000);
+let activeCam = perspCam;
+let isOrtho = false;
+
+const controls = new OrbitControls(activeCam, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.09;
 controls.screenSpacePanning = true;
+
 let renderDirty = true;
+let isInteracting = false;
+let settleTimer = 0;
+let lastDrawMs = 0;
 function markDirty() { renderDirty = true; }
-controls.addEventListener("change", markDirty);
+function markInteracting() {
+  isInteracting = true;
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    isInteracting = false;
+    settleTimer = 0;
+    markDirty();
+  }, 140);
+}
+controls.addEventListener("change", () => { markDirty(); markInteracting(); });
+
 renderer.domElement.setAttribute("role", "img");
 renderer.domElement.setAttribute("aria-label", "三维模型视口：拖动旋转，滚轮缩放");
 viewport.appendChild(renderer.domElement);
@@ -58,20 +106,39 @@ scene.add(grid);
 const modelRoot = new THREE.Group();
 scene.add(modelRoot);
 
+const measureGroup = new THREE.Group();
+scene.add(measureGroup);
+
+const splatCompositor = new GlobalSplatCompositor(scene, renderer, markDirty);
+
 const parts = [];
 let selected = null;
 let moveMode = false;
+let measureMode = false;
+let wireframeMode = false;
 let dragging = null;
 let colorIndex = 0;
 let exactExplodeMm = 0;
 let assemblyCache = {
+  box: new THREE.Box3(new THREE.Vector3(-25, -25, -25), new THREE.Vector3(25, 25, 25)),
   center: new THREE.Vector3(),
   span: 50,
   maxRadius: 1,
   axisHalfSpan: { x: 1, y: 1, z: 1 },
 };
+const clipPlanes = [
+  new THREE.Plane(new THREE.Vector3(1, 0, 0), 1e6),
+  new THREE.Plane(new THREE.Vector3(-1, 0, 0), 1e6),
+  new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e6),
+  new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e6),
+  new THREE.Plane(new THREE.Vector3(0, 0, 1), 1e6),
+  new THREE.Plane(new THREE.Vector3(0, 0, -1), 1e6),
+];
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2();
+const measurePoints = [];
+const undoStack = [];
+const redoStack = [];
 
 function nextColor() {
   const color = PALETTE[colorIndex % PALETTE.length];
@@ -87,533 +154,80 @@ function trianglesOf(geometry) {
   return geometry.index ? geometry.index.count / 3 : geometry.attributes.position.count / 3;
 }
 
-// ---------------- 3DGS PLY Parser & WebGL2 SH0..SH4 Renderer ----------------
+// ---------------- Undo / Redo History ----------------
 
-function parsePlyHeader(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let endHeaderIdx = -1;
-  let lineStart = 0;
-  const decoder = new TextDecoder("ascii");
-  const limit = Math.min(bytes.length, 65536);
-  for (let i = 0; i < limit; i++) {
-    if (bytes[i] === 10) {
-      const line = decoder.decode(bytes.subarray(lineStart, i)).trim();
-      if (line === "end_header") {
-        endHeaderIdx = i + 1;
-        break;
-      }
-      lineStart = i + 1;
-    }
-  }
-  if (endHeaderIdx < 0) return null;
-  const headerText = decoder.decode(bytes.subarray(0, endHeaderIdx));
-  const lines = headerText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  if (lines[0] !== "ply") return null;
-  let binary = false;
-  let vertexCount = 0;
-  let fov = 65;
-  let initialNear = null;
-  let initialW2c = null;
-  const props = [];
-  let inVertex = false;
-  for (const line of lines) {
-    const w = line.split(/\s+/);
-    if (w[0] === "format") binary = w[1] === "binary_little_endian";
-    else if (w[0] === "comment" && w[1] === "openpano_fov") fov = parseFloat(w[2]) || 65;
-    else if (w[0] === "comment" && w[1] === "openpano_near") initialNear = parseFloat(w[2]);
-    else if (w[0] === "comment" && w[1] === "openpano_w2c" && w.length === 14) {
-      initialW2c = new Float32Array(12);
-      for (let i = 0; i < 12; i++) initialW2c[i] = parseFloat(w[i + 2]);
-    } else if (w[0] === "element") {
-      inVertex = w[1] === "vertex";
-      if (inVertex) vertexCount = parseInt(w[2], 10);
-    } else if (w[0] === "property" && inVertex) {
-      props.push({ type: w[1], name: w[w.length - 1] });
-    }
-  }
-  const propNames = props.map(p => p.name);
-  const need = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
-    "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"];
-  const isGaussian = vertexCount > 0 && need.every(n => propNames.includes(n));
-  return { endHeaderIdx, binary, vertexCount, fov, initialNear, initialW2c, props, propNames, isGaussian };
-}
-
-function parseGaussianPly(buffer, header) {
-  const { endHeaderIdx, binary, vertexCount, propNames } = header;
-  const need = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
-    "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"];
-  const idx = need.map(n => propNames.indexOf(n));
-  const restIdx = [];
-  for (let i = 0; i < 72; i++) {
-    const p = propNames.indexOf(`f_rest_${i}`);
-    if (p < 0) break;
-    restIdx.push(p);
-  }
-  let shDegree = 0;
-  if (restIdx.length === 9) shDegree = 1;
-  else if (restIdx.length === 24) shDegree = 2;
-  else if (restIdx.length === 45) shDegree = 3;
-  else if (restIdx.length === 72) shDegree = 4;
-  const restCount = shDegree > 0 ? restIdx.length : 0;
-
-  const data = new Float32Array(vertexCount * 14);
-  const shRest = restCount > 0 ? new Float32Array(vertexCount * restCount) : null;
-  if (binary) {
-    const dv = new DataView(buffer, endHeaderIdx);
-    const rowBytes = propNames.length * 4;
-    for (let i = 0; i < vertexCount; i++) {
-      const off = i * rowBytes;
-      for (let k = 0; k < 14; k++) data[i * 14 + k] = dv.getFloat32(off + idx[k] * 4, true);
-      if (shRest) {
-        for (let k = 0; k < restCount; k++) shRest[i * restCount + k] = dv.getFloat32(off + restIdx[k] * 4, true);
-      }
-    }
-  } else {
-    const body = new TextDecoder("ascii").decode(new Uint8Array(buffer, endHeaderIdx)).trim().split(/\r?\n/);
-    for (let i = 0; i < vertexCount; i++) {
-      const cols = body[i].trim().split(/\s+/);
-      for (let k = 0; k < 14; k++) data[i * 14 + k] = parseFloat(cols[idx[k]]);
-      if (shRest) {
-        for (let k = 0; k < restCount; k++) shRest[i * restCount + k] = parseFloat(cols[restIdx[k]]);
-      }
-    }
-  }
+function captureSnapshot() {
   return {
-    data,
-    shRest,
-    shDegree,
-    count: vertexCount,
-    fov: header.fov,
-    initialNear: header.initialNear,
-    initialW2c: header.initialW2c,
+    explodeMm: exactExplodeMm,
+    explodeMode: explodeModeSelect.value,
+    offsets: parts.map(p => ({ id: p.id, x: p.userOffset.x, y: p.userOffset.y, z: p.userOffset.z })),
   };
 }
 
-class SplatDepthSorter {
-  constructor(n) {
-    this.order = new Uint32Array(n);
-    this.scratch = new Uint32Array(n);
-    this.keys = new Uint32Array(n);
-    this.orderFloats = new Float32Array(n);
-    this.bins = new Int32Array(256);
-    this.fbuf = new ArrayBuffer(4);
-    this.f32 = new Float32Array(this.fbuf);
-    this.u32 = new Uint32Array(this.fbuf);
+function pushUndoSnapshot(snap) {
+  undoStack.push(snap);
+  if (undoStack.length > 50) undoStack.shift();
+  redoStack.length = 0;
+  syncUndoButtons();
+}
+
+function applySnapshot(snap) {
+  if (!snap) return;
+  exactExplodeMm = snap.explodeMm;
+  explodeModeSelect.value = snap.explodeMode;
+  for (const item of snap.offsets) {
+    const p = parts.find(pt => pt.id === item.id);
+    if (p) p.userOffset.set(item.x, item.y, item.z);
   }
-  sort(data, n, w2c, near) {
-    let count = 0;
-    const { order, scratch, keys, bins, f32, u32, orderFloats } = this;
-    const w8 = w2c[8], w9 = w2c[9], w10 = w2c[10], w11 = w2c[11];
-    for (let i = 0; i < n; i++) {
-      const b = i * 14;
-      const z = w8 * data[b] + w9 * data[b + 1] + w10 * data[b + 2] + w11;
-      if (!Number.isFinite(z) || z <= near) continue;
-      f32[0] = z;
-      keys[i] = (~u32[0]) >>> 0;
-      order[count++] = i;
+  syncExplodeReadout();
+  applyTransforms();
+  selectPart(selected?.id ?? null);
+}
+
+function undo() {
+  if (!undoStack.length) return false;
+  redoStack.push(captureSnapshot());
+  applySnapshot(undoStack.pop());
+  syncUndoButtons();
+  return true;
+}
+
+function redo() {
+  if (!redoStack.length) return false;
+  undoStack.push(captureSnapshot());
+  applySnapshot(redoStack.pop());
+  syncUndoButtons();
+  return true;
+}
+
+function syncUndoButtons() {
+  undoBtn.disabled = undoStack.length === 0;
+  redoBtn.disabled = redoStack.length === 0;
+}
+
+// ---------------- Parts, Materials & Assembly ----------------
+
+function applyMaterialModeToPart(part) {
+  if (part.isSplat) return;
+  const useOrig = materialModeSelect.value === "original";
+  const activeClipPlanes = clipToggle.getAttribute("aria-pressed") === "true" ? clipPlanes : null;
+  part.object.traverse(node => {
+    if (!node.isMesh) return;
+    const chosen = (useOrig && node.userData.origMaterial) ? node.userData.origMaterial : node.userData.paletteMaterial;
+    if (chosen) node.material = chosen;
+    const mats = Array.isArray(node.material) ? node.material : [node.material];
+    for (const m of mats) {
+      if (!m) continue;
+      m.wireframe = wireframeMode;
+      m.opacity = part.opacity * (m.userData?.baseOpacity ?? 1);
+      m.transparent = m.opacity < 1;
+      m.depthWrite = m.opacity >= 1;
+      m.clippingPlanes = activeClipPlanes;
+      m.clipShadows = true;
+      m.needsUpdate = true;
     }
-    let src = order, dst = scratch;
-    for (let shift = 0; shift < 32; shift += 8) {
-      bins.fill(0);
-      for (let i = 0; i < count; i++) bins[(keys[src[i]] >>> shift) & 255]++;
-      let sum = 0;
-      for (let b = 0; b < 256; b++) { const c = bins[b]; bins[b] = sum; sum += c; }
-      for (let i = 0; i < count; i++) {
-        const id = src[i];
-        dst[bins[(keys[id] >>> shift) & 255]++] = id;
-      }
-      const tmp = src; src = dst; dst = tmp;
-    }
-    for (let i = 0; i < count; i++) orderFloats[i] = src[i];
-    return count;
-  }
-}
-
-function buildSplatVertexShader(degree) {
-  const hasSh = degree > 0;
-  const restPerCh = (degree + 1) * (degree + 1) - 1;
-  const texelsPerSplat = hasSh ? Math.ceil((restPerCh * 3) / 4) : 0;
-
-  let shBlock = "";
-  if (hasSh) {
-    const deg2 = degree >= 2 ? `
-  b[3] = 1.092548462 * x * z;
-  b[4] = 1.092548468 * x * y;
-  b[5] = -0.315391572 * zz + 0.630783140 * yy - 0.315391569 * xx;
-  b[6] = 1.092548460 * y * z;
-  b[7] = 0.546274218 * zz - 0.546274231 * xx;` : "";
-    const deg3 = degree >= 3 ? `
-  b[8]  = 1.770130771 * x * zz - 0.590043581 * x * xx;
-  b[9]  = 2.890611461 * x * y * z;
-  b[10] = -0.457045790 * x * zz + 1.828183212 * x * yy - 0.457045810 * x * xx;
-  b[11] = -1.119529099 * y * zz + 0.746352659 * y * yy - 1.119528902 * xx * y;
-  b[12] = -0.457045772 * zz * z + 1.828183186 * yy * z - 0.457045838 * xx * z;
-  b[13] = 1.445305705 * y * zz - 1.445305771 * xx * y;
-  b[14] = 0.590043599 * zz * z - 1.770130841 * xx * z;` : "";
-    const deg4 = degree >= 4 ? `
-  float x4 = xx * xx, y4 = yy * yy, z4 = zz * zz;
-  b[15] = 2.503343012 * x * z * zz - 2.503343046 * xx * x * z;
-  b[16] = 5.310392383 * x * y * zz - 1.770130830 * xx * x * y;
-  b[17] = -0.946174635 * x * z * zz + 5.677048238 * x * yy * z - 0.946174823 * xx * x * z;
-  b[18] = -2.007139952 * x * y * zz + 2.676186419 * x * y * yy - 2.007139583 * xx * x * y;
-  b[19] = 0.317356625 * z4 - 2.538853167 * yy * zz + 0.846284331 * y4 + 0.634713368 * xx * zz - 2.538853123 * xx * yy + 0.317356670 * x4;
-  b[20] = -2.007139742 * y * z * zz + 2.676186248 * y * yy * z - 2.007139530 * xx * y * z;
-  b[21] = -0.473087357 * z4 + 2.838523991 * yy * zz - 2.838524135 * xx * yy + 0.473087343 * x4;
-  b[22] = 1.770130698 * y * z * zz - 5.310392555 * xx * y * z;
-  b[23] = 0.625835725 * z4 - 3.755014260 * xx * zz + 0.625835673 * x4;` : "";
-    shBlock = `
-uniform highp sampler2D uShData;
-uniform int uShWidth;
-uniform vec3 uCamPosLocal;
-float readSh(int base, int idx) {
-  int t = base + (idx >> 2);
-  vec4 v = texelFetch(uShData, ivec2(t % uShWidth, t / uShWidth), 0);
-  int m = idx & 3;
-  return m == 0 ? v.x : (m == 1 ? v.y : (m == 2 ? v.z : v.w));
-}
-vec3 evalSh(int splatIdx, vec3 dir) {
-  int base = splatIdx * ${texelsPerSplat};
-  float x = dir.x, y = dir.y, z = dir.z;
-  ${degree >= 2 ? "float xx = x * x, yy = y * y, zz = z * z;" : ""}
-  float b[${restPerCh}];
-  b[0] = 0.488602512 * x;
-  b[1] = 0.488602512 * y;
-  b[2] = 0.488602512 * z;${deg2}${deg3}${deg4}
-  vec3 acc = vec3(0.0);
-  for (int k = 0; k < ${restPerCh}; k++) {
-    float bk = b[k];
-    acc.r += readSh(base, k) * bk;
-    acc.g += readSh(base, ${restPerCh} + k) * bk;
-    acc.b += readSh(base, ${restPerCh * 2} + k) * bk;
-  }
-  return acc;
-}`;
-  }
-
-  return `precision highp float;
-in vec2 aCorner;
-in float aIndex;
-uniform highp sampler2D uData;
-uniform int uDataWidth;
-uniform vec4 uW[3];
-uniform vec2 uRes;
-uniform float uFocal, uNear, uOpacityScale, uSelected;
-out vec2 vLocal;
-flat out vec4 vColor;
-bool finite1(float x) { return !isnan(x) && !isinf(x); }
-void rejectSplat() { gl_Position = vec4(2., 2., 0., 1.); vLocal = vec2(0.); vColor = vec4(0.); }${shBlock}
-void main() {
-  int idx = int(aIndex + 0.5);
-  int base = idx * 4;
-  ivec2 uv = ivec2(base % uDataWidth, base / uDataWidth);
-  vec4 d0 = texelFetch(uData, uv, 0);
-  vec4 d1 = texelFetch(uData, uv + ivec2(1, 0), 0);
-  vec4 d2 = texelFetch(uData, uv + ivec2(2, 0), 0);
-  vec4 d3 = texelFetch(uData, uv + ivec2(3, 0), 0);
-  vec3 aPos = d0.xyz;
-  vec3 aCovA = vec3(d0.w, d1.xy);
-  vec3 aCovB = vec3(d1.zw, d2.x);
-  vec4 aColor = vec4(d2.yzw, d3.x * uOpacityScale);
-  vec4 p = vec4(aPos, 1.0);
-  vec3 t = vec3(dot(uW[0], p), dot(uW[1], p), dot(uW[2], p));
-  if (!finite1(t.z) || t.z <= uNear || aColor.a < 1.0 / 255.0) { rejectSplat(); return; }
-  vec2 center = 0.5 * uRes + uFocal * t.xy / t.z;
-  vec2 limit = 1.3 * 0.5 * uRes / uFocal;
-  vec2 ratio = clamp(t.xy / t.z, -limit, limit);
-  vec3 jx = (uFocal / t.z) * (uW[0].xyz - ratio.x * uW[2].xyz);
-  vec3 jy = (uFocal / t.z) * (uW[1].xyz - ratio.y * uW[2].xyz);
-  mat3 sigma = mat3(
-    aCovA.x, aCovA.y, aCovA.z,
-    aCovA.y, aCovB.x, aCovB.y,
-    aCovA.z, aCovB.y, aCovB.z
-  );
-  float a = dot(jx, sigma * jx) + 0.3;
-  float b = dot(jx, sigma * jy);
-  float c = dot(jy, sigma * jy) + 0.3;
-  if (!finite1(a) || !finite1(b) || !finite1(c) || a <= 0.0 || c <= 0.0) { rejectSplat(); return; }
-  float s = max(max(a, c), abs(b));
-  float an = a / s, bn = b / s, cn = c / s;
-  float ln = 0.5 * (an + cn + length(vec2(an - cn, 2.0 * bn)));
-  float l1 = max(0.3, s * ln);
-  float l2 = max(0.3, s * max(0.0, an * cn - bn * bn) / ln);
-  vec2 e = abs(bn) > 1e-6 ? normalize(vec2(bn, ln - an)) : (an >= cn ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
-  vec2 axis1 = e * sqrt(l1);
-  vec2 axis2 = vec2(-e.y, e.x) * sqrt(l2);
-  vec2 extent = 3.0 * (abs(axis1) + abs(axis2));
-  float maxDim = 0.35 * max(uRes.x, uRes.y);
-  float peakExt = max(extent.x, extent.y);
-  if (peakExt > maxDim) {
-    float k = maxDim / peakExt;
-    axis1 *= k; axis2 *= k; extent *= k;
-  }
-  if (any(isnan(center)) || any(isinf(center)) || any(isinf(extent))
-      || peakExt < 0.25
-      || any(lessThan(center + extent, vec2(0.0))) || any(greaterThan(center - extent, uRes))) {
-    rejectSplat(); return;
-  }
-  vLocal = 3.0 * aCorner;
-  ${hasSh ? "aColor.rgb = max(vec3(0.0), aColor.rgb + evalSh(idx, normalize(aPos - uCamPosLocal)));" : ""}
-  if (uSelected > 0.5) {
-    aColor.rgb = mix(aColor.rgb, vec3(1.0, 0.62, 0.12), 0.14);
-  }
-  vColor = vec4(clamp(aColor.rgb, 0.0, 1.0), aColor.a);
-  vec2 pixel = center + axis1 * vLocal.x + axis2 * vLocal.y;
-  gl_Position = vec4(2.0 * pixel.x / uRes.x - 1.0, 1.0 - 2.0 * pixel.y / uRes.y, 0.0, 1.0);
-}`;
-}
-
-const SPLAT_FS = `precision highp float;
-in vec2 vLocal;
-flat in vec4 vColor;
-out vec4 outColor;
-void main() {
-  float r2 = dot(vLocal, vLocal);
-  if (r2 > 9.0) discard;
-  float alpha = min(0.99, vColor.a * exp(-0.5 * r2));
-  if (alpha < 1.0 / 255.0) discard;
-  outColor = vec4(vColor.rgb * alpha, alpha);
-}`;
-
-function describeShPipeline(degree, count) {
-  const restPerCh = (degree + 1) * (degree + 1) - 1;
-  const texelsPerSplat = degree > 0 ? Math.ceil((restPerCh * 3) / 4) : 0;
-  const bytesPerSplat = texelsPerSplat * 16;
-  const shMiB = (count * bytesPerSplat) / 1048576;
-  const labels = {
-    0: "SH0 漫反射管线（无高阶纹理与视线求值）",
-    1: "SH1 线性视角管线（3 项线性基函数）",
-    2: "SH2 二阶视角管线（8 项方向基函数）",
-    3: "SH3 三阶视角管线（15 项方向基函数）",
-    4: "SH4 完整球谐管线（24 项高阶反射）",
-  };
-  return {
-    degree,
-    restPerCh,
-    texelsPerSplat,
-    bytesPerSplat,
-    shMiB,
-    summary: `${labels[degree] || `SH${degree}`} · ${texelsPerSplat} texels/点 (${bytesPerSplat} B/点, 共 ${shMiB.toFixed(1)} MiB)`,
-  };
-}
-
-function buildSplatTextureForDegree(shRest, count, maxDegree, activeDegree, maxTex) {
-  if (!shRest || activeDegree <= 0) {
-    const dummy = new THREE.DataTexture(new Float32Array(4), 1, 1, THREE.RGBAFormat, THREE.FloatType);
-    dummy.minFilter = THREE.NearestFilter;
-    dummy.magFilter = THREE.NearestFilter;
-    dummy.generateMipmaps = false;
-    dummy.needsUpdate = true;
-    return { tex: dummy, shW: 1 };
-  }
-  const maxRestPerCh = (maxDegree + 1) * (maxDegree + 1) - 1;
-  const activeRestPerCh = (activeDegree + 1) * (activeDegree + 1) - 1;
-  const activeFloatsPerSplat = activeRestPerCh * 3;
-  const texelsPerSplat = Math.ceil(activeFloatsPerSplat / 4);
-  const shW = maxTex;
-  const shH = Math.ceil((count * texelsPerSplat) / shW);
-  const shBuf = new Float32Array(shW * shH * 4);
-  const srcStride = maxRestPerCh * 3;
-  for (let i = 0; i < count; i++) {
-    const srcBase = i * srcStride;
-    const dstBase = i * texelsPerSplat * 4;
-    for (let ch = 0; ch < 3; ch++) {
-      const chSrc = srcBase + ch * maxRestPerCh;
-      const chDst = dstBase + ch * activeRestPerCh;
-      for (let k = 0; k < activeRestPerCh; k++) {
-        shBuf[chDst + k] = shRest[chSrc + k];
-      }
-    }
-  }
-  const tex = new THREE.DataTexture(shBuf, shW, shH, THREE.RGBAFormat, THREE.FloatType);
-  tex.minFilter = THREE.NearestFilter;
-  tex.magFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return { tex, shW };
-}
-
-function createSplatMaterialForDegree(degree, dataTex, texW, shTex, shW, opacityScale, selectedFlag) {
-  const uniforms = {
-    uData: { value: dataTex },
-    uDataWidth: { value: texW },
-    uW: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] },
-    uRes: { value: new THREE.Vector2(800, 600) },
-    uFocal: { value: 600 },
-    uNear: { value: 0.01 },
-    uOpacityScale: { value: opacityScale },
-    uSelected: { value: selectedFlag },
-  };
-  if (degree > 0) {
-    uniforms.uShData = { value: shTex };
-    uniforms.uShWidth = { value: shW };
-    uniforms.uCamPosLocal = { value: new THREE.Vector3() };
-  }
-  return new THREE.RawShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: buildSplatVertexShader(degree),
-    fragmentShader: SPLAT_FS,
-    uniforms,
-    transparent: true,
-    side: THREE.DoubleSide,
-    forceSinglePass: true,
-    depthTest: true,
-    depthWrite: false,
-    blending: THREE.CustomBlending,
-    blendEquation: THREE.AddEquation,
-    blendSrc: THREE.OneFactor,
-    blendDst: THREE.OneMinusSrcAlphaFactor,
   });
 }
-
-function createGaussianSplatGroup(parsed) {
-  const { data, shRest, shDegree: maxDegree, count } = parsed;
-  const maxTex = Math.min(2048, renderer.capabilities.maxTextureSize || 2048);
-  const texW = Math.max(4, Math.floor(Math.min(maxTex, count * 4) / 4) * 4);
-  const texH = Math.ceil((count * 4) / texW);
-  const texels = new Float32Array(texW * texH * 4);
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-
-  for (let i = 0; i < count; i++) {
-    const b = i * 14, d = i * 16;
-    const px = data[b], py = data[b + 1], pz = data[b + 2];
-    let qw = data[b + 10], qx = data[b + 11], qy = data[b + 12], qz = data[b + 13];
-    const qn = Math.hypot(qw, qx, qy, qz) || 1;
-    qw /= qn; qx /= qn; qy /= qn; qz /= qn;
-    const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qw * qz), r02 = 2 * (qx * qz + qw * qy);
-    const r10 = 2 * (qx * qy + qw * qz), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qw * qx);
-    const r20 = 2 * (qx * qz - qw * qy), r21 = 2 * (qy * qz + qw * qx), r22 = 1 - 2 * (qx * qx + qy * qy);
-    const sx = Math.exp(2 * data[b + 7]), sy = Math.exp(2 * data[b + 8]), sz = Math.exp(2 * data[b + 9]);
-    texels[d] = px; texels[d + 1] = py; texels[d + 2] = pz;
-    texels[d + 3] = r00 * r00 * sx + r01 * r01 * sy + r02 * r02 * sz;
-    texels[d + 4] = r00 * r10 * sx + r01 * r11 * sy + r02 * r12 * sz;
-    texels[d + 5] = r00 * r20 * sx + r01 * r21 * sy + r02 * r22 * sz;
-    texels[d + 6] = r10 * r10 * sx + r11 * r11 * sy + r12 * r12 * sz;
-    texels[d + 7] = r10 * r20 * sx + r11 * r21 * sy + r12 * r22 * sz;
-    texels[d + 8] = r20 * r20 * sx + r21 * r21 * sy + r22 * r22 * sz;
-    texels[d + 9] = Math.max(0, 0.5 + SH_C0 * data[b + 3]);
-    texels[d + 10] = Math.max(0, 0.5 + SH_C0 * data[b + 4]);
-    texels[d + 11] = Math.max(0, 0.5 + SH_C0 * data[b + 5]);
-    texels[d + 12] = 1 / (1 + Math.exp(-data[b + 6]));
-    const rad = Math.min(2.0, 3 * Math.exp(Math.max(data[b + 7], data[b + 8], data[b + 9])));
-    if (px - rad < minX) minX = px - rad; if (px + rad > maxX) maxX = px + rad;
-    if (py - rad < minY) minY = py - rad; if (py + rad > maxY) maxY = py + rad;
-    if (pz - rad < minZ) minZ = pz - rad; if (pz + rad > maxZ) maxZ = pz + rad;
-  }
-
-  const dataTex = new THREE.DataTexture(texels, texW, texH, THREE.RGBAFormat, THREE.FloatType);
-  dataTex.minFilter = THREE.NearestFilter;
-  dataTex.magFilter = THREE.NearestFilter;
-  dataTex.generateMipmaps = false;
-  dataTex.needsUpdate = true;
-
-  let activeDegree = maxDegree;
-  let { tex: shTex, shW } = buildSplatTextureForDegree(shRest, count, maxDegree, activeDegree, maxTex);
-
-  const sorter = new SplatDepthSorter(count);
-  const geom = new THREE.InstancedBufferGeometry();
-  geom.setAttribute("aCorner", new THREE.BufferAttribute(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), 2));
-  geom.setIndex([0, 1, 2, 2, 1, 3]);
-  const indexAttr = new THREE.InstancedBufferAttribute(sorter.orderFloats, 1);
-  indexAttr.setUsage(THREE.DynamicDrawUsage);
-  geom.setAttribute("aIndex", indexAttr);
-  geom.instanceCount = count;
-  geom.boundingBox = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
-  geom.boundingSphere = new THREE.Sphere();
-  geom.boundingBox.getBoundingSphere(geom.boundingSphere);
-
-  let mat = createSplatMaterialForDegree(activeDegree, dataTex, texW, shTex, shW, 1.0, 0.0);
-  const mesh = new THREE.Mesh(geom, mat);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = 10;
-  mesh.rotation.x = Math.PI;
-  mesh.userData.isGaussianSplat = true;
-  mesh.userData.splatCount = count;
-  mesh.userData.maxShDegree = maxDegree;
-  mesh.userData.shDegree = activeDegree;
-  mesh.userData.disposeSplat = () => {
-    dataTex.dispose();
-    if (shTex) shTex.dispose();
-  };
-
-  const w2cMat = new THREE.Matrix4();
-  const invMat = new THREE.Matrix4();
-  const w2cRowMajor = new Float32Array(12);
-  const drawSize = new THREE.Vector2();
-  const camLocal = new THREE.Vector3();
-  const prevW2c = new Float32Array(12);
-  let hasSorted = false;
-
-  function switchShDegree(nextDegree) {
-    const clamped = Math.max(0, Math.min(maxDegree, Number(nextDegree) | 0));
-    if (clamped === activeDegree) return describeShPipeline(activeDegree, count);
-    const prevOpacity = mat.uniforms.uOpacityScale.value;
-    const prevSel = mat.uniforms.uSelected.value;
-    if (shTex) shTex.dispose();
-    mat.dispose();
-    activeDegree = clamped;
-    ({ tex: shTex, shW } = buildSplatTextureForDegree(shRest, count, maxDegree, activeDegree, maxTex));
-    mat = createSplatMaterialForDegree(activeDegree, dataTex, texW, shTex, shW, prevOpacity, prevSel);
-    mesh.material = mat;
-    mesh.userData.shDegree = activeDegree;
-    wrapper.userData.shDegree = activeDegree;
-    return describeShPipeline(activeDegree, count);
-  }
-
-  function updateSplatForCamera(r, cam) {
-    mesh.updateWorldMatrix(true, false);
-    cam.updateMatrixWorld();
-    w2cMat.multiplyMatrices(cam.matrixWorldInverse, mesh.matrixWorld);
-    const e = w2cMat.elements;
-    w2cRowMajor[0] = e[0];  w2cRowMajor[1] = e[4];  w2cRowMajor[2] = e[8];   w2cRowMajor[3] = e[12];
-    w2cRowMajor[4] = -e[1]; w2cRowMajor[5] = -e[5]; w2cRowMajor[6] = -e[9];  w2cRowMajor[7] = -e[13];
-    w2cRowMajor[8] = -e[2]; w2cRowMajor[9] = -e[6]; w2cRowMajor[10] = -e[10]; w2cRowMajor[11] = -e[14];
-
-    let changed = !hasSorted;
-    if (!changed) {
-      for (let i = 0; i < 12; i++) {
-        if (Math.abs(w2cRowMajor[i] - prevW2c[i]) > 1e-5) { changed = true; break; }
-      }
-    }
-    if (changed) {
-      prevW2c.set(w2cRowMajor);
-      hasSorted = true;
-      const nearClip = (Number.isFinite(parsed.initialNear) && parsed.initialNear > 0)
-        ? Math.min(cam.near, parsed.initialNear)
-        : Math.max(1e-4, cam.near);
-      const visibleCount = sorter.sort(data, count, w2cRowMajor, nearClip);
-      geom.instanceCount = visibleCount;
-      indexAttr.needsUpdate = true;
-    }
-
-    r.getDrawingBufferSize(drawSize);
-    mat.uniforms.uRes.value.copy(drawSize);
-    mat.uniforms.uFocal.value = drawSize.y * 0.5 / Math.tan(THREE.MathUtils.degToRad(cam.fov) * 0.5);
-    mat.uniforms.uNear.value = Math.max(1e-4, cam.near);
-    mat.uniforms.uW.value[0].set(w2cRowMajor[0], w2cRowMajor[1], w2cRowMajor[2], w2cRowMajor[3]);
-    mat.uniforms.uW.value[1].set(w2cRowMajor[4], w2cRowMajor[5], w2cRowMajor[6], w2cRowMajor[7]);
-    mat.uniforms.uW.value[2].set(w2cRowMajor[8], w2cRowMajor[9], w2cRowMajor[10], w2cRowMajor[11]);
-    if (mat.uniforms.uCamPosLocal) {
-      invMat.copy(mesh.matrixWorld).invert();
-      camLocal.copy(cam.position).applyMatrix4(invMat);
-      mat.uniforms.uCamPosLocal.value.copy(camLocal);
-    }
-  }
-
-  const wrapper = new THREE.Group();
-  wrapper.add(mesh);
-  wrapper.userData.isGaussianSplat = true;
-  wrapper.userData.splatCount = count;
-  wrapper.userData.maxShDegree = maxDegree;
-  wrapper.userData.shDegree = activeDegree;
-  wrapper.userData.initialW2c = parsed.initialW2c;
-  wrapper.userData.initialFov = parsed.fov;
-  wrapper.userData.prepareSplat = updateSplatForCamera;
-  wrapper.userData.setShDegree = switchShDegree;
-  return wrapper;
-}
-
-// ---------------- Parts, Explode & Assembly Cache ----------------
 
 function registerPart(name, object3d) {
   const meshes = [];
@@ -628,24 +242,21 @@ function registerPart(name, object3d) {
   const color = nextColor();
   if (!isSplat) {
     for (const mesh of meshes) {
-      mesh.material = new THREE.MeshStandardMaterial({
-        color, metalness: 0.08, roughness: 0.62,
-        side: THREE.DoubleSide,
+      if (mesh.userData.hasOriginalMaterial || mesh.material?.userData?.hasOriginalMaterial) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) if (m) m.userData.baseOpacity = m.opacity ?? 1;
+        mesh.userData.origMaterial = mesh.material;
+      }
+      mesh.userData.paletteMaterial = new THREE.MeshStandardMaterial({
+        color, metalness: 0.08, roughness: 0.62, side: THREE.DoubleSide,
       });
     }
   }
   const box = new THREE.Box3().setFromObject(object3d);
   const center = box.getCenter(new THREE.Vector3());
-  const splatCount = isSplat
-    ? meshes.reduce((sum, m) => sum + (m.userData.splatCount || 0), 0)
-    : 0;
-  const shDegree = isSplat
-    ? Math.max(0, ...meshes.map(m => m.userData.shDegree || 0))
-    : 0;
-  const maxShDegree = isSplat
-    ? Math.max(0, ...meshes.map(m => m.userData.maxShDegree ?? (m.userData.shDegree || 0)))
-    : 0;
-  const renderStructure = isSplat ? describeShPipeline(shDegree, splatCount) : null;
+  const splatCount = isSplat ? meshes.reduce((sum, m) => sum + (m.userData.splatCount || 0), 0) : 0;
+  const shDegree = isSplat ? Math.max(0, ...meshes.map(m => m.userData.shDegree || 0)) : 0;
+  const maxShDegree = isSplat ? Math.max(0, ...meshes.map(m => m.userData.maxShDegree ?? (m.userData.shDegree || 0))) : 0;
   const part = {
     id: `part-${parts.length}`,
     name,
@@ -659,22 +270,27 @@ function registerPart(name, object3d) {
     splatCount,
     shDegree,
     maxShDegree,
-    renderStructure,
+    renderStructure: isSplat ? describeShPipeline(shDegree, splatCount) : null,
     isSplat,
+    splatParsed: object3d.userData.parsedSplat || null,
+    urdfJoints: object3d.userData.urdfJoints || null,
     initialW2c: object3d.userData.initialW2c || null,
     initialFov: object3d.userData.initialFov || null,
     opacity: 1.0,
   };
+  applyMaterialModeToPart(part);
   object3d.userData.partId = part.id;
   for (const mesh of meshes) mesh.userData.partId = part.id;
   parts.push(part);
-  modelRoot.add(object3d);
+  if (!isSplat) modelRoot.add(object3d);
+  else modelRoot.add(object3d);
   return part;
 }
 
 function rebuildAssemblyCache() {
   if (!parts.length) {
     assemblyCache = {
+      box: new THREE.Box3(new THREE.Vector3(-25, -25, -25), new THREE.Vector3(25, 25, 25)),
       center: new THREE.Vector3(),
       span: 50,
       maxRadius: 1,
@@ -696,6 +312,7 @@ function rebuildAssemblyCache() {
     axisMax.z = Math.max(axisMax.z, Math.abs(part.center0.z - center.z));
   }
   assemblyCache = {
+    box: box.clone(),
     center,
     span,
     maxRadius: Math.max(maxRadius, 1e-4),
@@ -709,7 +326,6 @@ function rebuildAssemblyCache() {
 }
 
 function formatDist(mm) {
-  if (mm >= 100) return mm.toFixed(1);
   if (mm >= 10) return mm.toFixed(1);
   return mm.toFixed(2);
 }
@@ -745,30 +361,35 @@ function applyTransforms() {
       shift[mode] = normalized * dist;
       part.object.position.copy(part.basePosition).add(part.userOffset).add(shift);
     }
-    return;
+  } else {
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const offset = part.center0.clone().sub(center);
+      const radius = offset.length();
+      if (radius < 1e-6) offset.set(0, 1, 0);
+      else offset.divideScalar(radius);
+      const amount = mode === "radial-prop" ? dist * (radius / maxRadius) : dist;
+      part.object.position.copy(part.basePosition).add(part.userOffset).addScaledVector(offset, amount);
+    }
   }
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    const offset = part.center0.clone().sub(center);
-    const radius = offset.length();
-    if (radius < 1e-6) offset.set(0, 1, 0);
-    else offset.divideScalar(radius);
-    const amount = mode === "radial-prop"
-      ? dist * (radius / maxRadius)
-      : dist;
-    part.object.position.copy(part.basePosition)
-      .add(part.userOffset)
-      .addScaledVector(offset, amount);
-  }
+  if (parts.some(p => p.isSplat)) splatCompositor.markDirty();
+  updateClipPlanes();
 }
 
 function disposePartObject(object3d) {
   modelRoot.remove(object3d);
   object3d.traverse(node => {
-    if (node.userData?.disposeSplat) node.userData.disposeSplat();
     if (node.isMesh) {
       node.geometry.dispose();
-      node.material.dispose();
+      const mats = new Set([node.material, node.userData.origMaterial, node.userData.paletteMaterial]);
+      for (const m of mats) {
+        if (!m) continue;
+        const arr = Array.isArray(m) ? m : [m];
+        for (const sub of arr) {
+          if (sub?.map) sub.map.dispose();
+          sub?.dispose?.();
+        }
+      }
     }
   });
 }
@@ -791,6 +412,8 @@ function removePart(idOrName) {
   }
   reindexParts();
   rebuildAssemblyCache();
+  splatCompositor.syncParts(parts, selected);
+  refreshUrdfJointsUi();
   if (!parts.length) {
     colorIndex = 0;
     exactExplodeMm = 0;
@@ -802,12 +425,69 @@ function removePart(idOrName) {
     refreshPartsList();
     selectPart(null);
     setStatus("未加载模型");
+    markDirty();
     return true;
   }
   refreshPartsList();
   applyTransforms();
   selectPart(selected ? selected.id : null);
   return true;
+}
+
+function refreshUrdfJointsUi() {
+  const allJoints = [];
+  for (const p of parts) {
+    if (p.urdfJoints?.length) {
+      for (const j of p.urdfJoints) allJoints.push({ part: p, joint: j });
+    }
+  }
+  if (!allJoints.length) {
+    urdfSection.hidden = true;
+    urdfJointsList.textContent = "";
+    return;
+  }
+  urdfSection.hidden = false;
+  urdfJointsList.textContent = "";
+  for (const { joint } of allJoints) {
+    const row = document.createElement("div");
+    row.className = "urdf-joint-row";
+    const head = document.createElement("div");
+    head.className = "urdf-joint-head";
+    const nameEl = document.createElement("span");
+    nameEl.textContent = joint.name;
+    const valEl = document.createElement("span");
+    valEl.textContent = joint.type === "prismatic"
+      ? `${(joint.value * 1000).toFixed(1)} mm`
+      : `${THREE.MathUtils.radToDeg(joint.value).toFixed(1)}°`;
+    head.append(nameEl, valEl);
+
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = String(joint.lo);
+    slider.max = String(joint.hi);
+    slider.step = "0.01";
+    slider.value = String(joint.value);
+    slider.setAttribute("aria-label", `关节 ${joint.name}`);
+    slider.addEventListener("input", () => {
+      applyUrdfJointValue(joint, Number(slider.value));
+      valEl.textContent = joint.type === "prismatic"
+        ? `${(joint.value * 1000).toFixed(1)} mm`
+        : `${THREE.MathUtils.radToDeg(joint.value).toFixed(1)}°`;
+    });
+    row.append(head, slider);
+    urdfJointsList.appendChild(row);
+  }
+}
+
+function applyUrdfJointValue(joint, value) {
+  const v = Math.max(joint.lo, Math.min(joint.hi, value));
+  joint.value = v;
+  if (joint.type === "prismatic") {
+    joint.node.position.copy(joint.axis).multiplyScalar(v);
+  } else {
+    joint.node.quaternion.setFromAxisAngle(joint.axis, v);
+  }
+  markDirty();
 }
 
 function refreshPartsList() {
@@ -829,6 +509,7 @@ function refreshPartsList() {
     check.setAttribute("aria-label", `显示 ${part.name}`);
     check.addEventListener("change", () => {
       part.object.visible = check.checked;
+      if (part.isSplat) splatCompositor.markDirty();
       summarize();
       markDirty();
     });
@@ -841,9 +522,7 @@ function refreshPartsList() {
     const label = document.createElement("button");
     label.type = "button";
     label.className = "part-name";
-    label.textContent = part.isSplat
-      ? `${part.name} (3DGS SH${part.shDegree})`
-      : part.name;
+    label.textContent = part.isSplat ? `${part.name} (3DGS SH${part.shDegree})` : part.name;
     label.title = `选中 ${part.name}`;
     label.addEventListener("click", () => selectPart(part.id));
 
@@ -917,16 +596,18 @@ function refreshPartsList() {
 
 function setPartShDegree(idOrName, degree) {
   const part = parts.find(p => p.id === idOrName || p.name === idOrName);
-  if (!part || !part.isSplat || !part.object.userData.setShDegree) return false;
-  const info = part.object.userData.setShDegree(degree);
-  part.shDegree = info.degree;
-  part.renderStructure = info;
+  if (!part || !part.isSplat) return false;
+  const clamped = Math.max(0, Math.min(part.maxShDegree, Number(degree) | 0));
+  part.shDegree = clamped;
+  part.renderStructure = describeShPipeline(clamped, part.splatCount);
+  part.object.userData.shDegree = clamped;
+  splatCompositor.markDirty();
   const row = partsList.querySelector(`.part-row[data-part="${part.id}"]`);
   if (row) {
     const sel = row.querySelector(".sh-row select");
     if (sel) sel.value = String(part.shDegree);
     const badge = row.querySelector(".sh-pipeline-badge");
-    if (badge) badge.textContent = info.summary;
+    if (badge) badge.textContent = part.renderStructure.summary;
     const titleBtn = row.querySelector(".part-name");
     if (titleBtn) titleBtn.textContent = `${part.name} (3DGS SH${part.shDegree})`;
   }
@@ -938,17 +619,12 @@ function setPartShDegree(idOrName, degree) {
 
 function applyPartOpacity(part, value) {
   part.opacity = value;
+  if (part.isSplat) {
+    splatCompositor.markDirty();
+  } else {
+    applyMaterialModeToPart(part);
+  }
   markDirty();
-  part.object.traverse(node => {
-    if (!node.isMesh) return;
-    if (node.userData.isGaussianSplat && node.material.uniforms?.uOpacityScale) {
-      node.material.uniforms.uOpacityScale.value = value;
-    } else {
-      node.material.opacity = value;
-      node.material.transparent = value < 1;
-      node.material.depthWrite = value >= 1;
-    }
-  });
 }
 
 function summarize() {
@@ -972,18 +648,25 @@ function summarize() {
 function selectPart(id) {
   selected = parts.find(part => part.id === id) || null;
   markDirty();
+  let splatSelectionChanged = false;
   for (const part of parts) {
     const isSel = part === selected;
-    part.object.traverse(node => {
-      if (!node.isMesh) return;
-      if (node.userData.isGaussianSplat && node.material.uniforms?.uSelected) {
-        node.material.uniforms.uSelected.value = isSel ? 1.0 : 0.0;
-      } else if (node.material.emissive) {
-        node.material.emissive.set(isSel ? "#ff9500" : "#000000");
-        node.material.emissiveIntensity = isSel ? 0.65 : 0;
-      }
-    });
+    if (part.isSplat) {
+      splatSelectionChanged = true;
+    } else {
+      part.object.traverse(node => {
+        if (!node.isMesh) return;
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        for (const m of mats) {
+          if (m?.emissive) {
+            m.emissive.set(isSel ? "#ff9500" : "#000000");
+            m.emissiveIntensity = isSel ? 0.65 : 0;
+          }
+        }
+      });
+    }
   }
+  if (splatSelectionChanged) splatCompositor.syncParts(parts, selected);
   for (const row of partsList.querySelectorAll(".part-row")) {
     row.classList.toggle("selected", selected?.id === row.dataset.part);
   }
@@ -995,7 +678,7 @@ function selectPart(id) {
       pipeInfo.textContent = `渲染结构：${selected.renderStructure.summary}`;
     } else if (selected) {
       pipeInfo.hidden = false;
-      pipeInfo.textContent = `渲染结构：标准 PBR 网格着色器 (${Math.round(selected.triangles).toLocaleString()} 三角面)`;
+      pipeInfo.textContent = `渲染结构：${materialModeSelect.value === "original" ? "原材质/PBR" : "零件色板"} (${Math.round(selected.triangles).toLocaleString()} 三角面)`;
     } else {
       pipeInfo.hidden = true;
     }
@@ -1015,6 +698,12 @@ function clearAllParts() {
   explodeMaxInput.value = "50";
   syncExplodeReadout();
   rebuildAssemblyCache();
+  splatCompositor.syncParts(parts, null);
+  refreshUrdfJointsUi();
+  clearMeasurements();
+  undoStack.length = 0;
+  redoStack.length = 0;
+  syncUndoButtons();
   moveToggle.disabled = true;
   moveToggle.setAttribute("aria-pressed", "false");
   moveMode = false;
@@ -1025,13 +714,100 @@ function clearAllParts() {
   markDirty();
 }
 
+// ---------------- Section Clipping & Two-Point Measurement ----------------
+
+function updateClipPlanes() {
+  const active = clipToggle.getAttribute("aria-pressed") === "true";
+  renderer.localClippingEnabled = active;
+  const box = new THREE.Box3();
+  for (const part of parts) if (part.object.visible) box.expandByObject(part.object);
+  if (box.isEmpty()) box.copy(assemblyCache.box);
+  const pad = Math.max(0.05, box.getSize(new THREE.Vector3()).length() * 0.02);
+  box.expandByScalar(pad);
+
+  const lerp = (minV, maxV, pct) => minV + (maxV - minV) * (Number(pct) / 100);
+  const xmin = lerp(box.min.x, box.max.x, document.getElementById("clip-xmin").value);
+  const xmax = lerp(box.min.x, box.max.x, document.getElementById("clip-xmax").value);
+  const ymin = lerp(box.min.y, box.max.y, document.getElementById("clip-ymin").value);
+  const ymax = lerp(box.min.y, box.max.y, document.getElementById("clip-ymax").value);
+  const zmin = lerp(box.min.z, box.max.z, document.getElementById("clip-zmin").value);
+  const zmax = lerp(box.min.z, box.max.z, document.getElementById("clip-zmax").value);
+
+  clipPlanes[0].constant = -Math.min(xmin, xmax);
+  clipPlanes[1].constant = Math.max(xmin, xmax);
+  clipPlanes[2].constant = -Math.min(ymin, ymax);
+  clipPlanes[3].constant = Math.max(ymin, ymax);
+  clipPlanes[4].constant = -Math.min(zmin, zmax);
+  clipPlanes[5].constant = Math.max(zmin, zmax);
+
+  splatCompositor.clipActive = active;
+  splatCompositor.clipMin.set(Math.min(xmin, xmax), Math.min(ymin, ymax), Math.min(zmin, zmax));
+  splatCompositor.clipMax.set(Math.max(xmin, xmax), Math.max(ymin, ymax), Math.max(zmin, zmax));
+  for (const p of parts) applyMaterialModeToPart(p);
+  markDirty();
+}
+
+function clearMeasurements() {
+  measurePoints.length = 0;
+  while (measureGroup.children.length) {
+    const ch = measureGroup.children.pop();
+    ch.geometry?.dispose?.();
+    ch.material?.dispose?.();
+  }
+  measureOutput.hidden = true;
+  measureOutput.textContent = "";
+  markDirty();
+}
+
+function addMeasurePoint(pt) {
+  if (measurePoints.length >= 3) clearMeasurements();
+  measurePoints.push(pt.clone());
+  const markerRadius = Math.max(0.01, assemblyCache.span * 0.012);
+  const marker = new THREE.Mesh(
+    new THREE.SphereGeometry(markerRadius, 12, 10),
+    new THREE.MeshBasicMaterial({ color: 0xef4444, depthTest: false }),
+  );
+  marker.renderOrder = 999;
+  marker.position.copy(pt);
+  measureGroup.add(marker);
+
+  if (measurePoints.length >= 2) {
+    const pA = measurePoints[measurePoints.length - 2];
+    const pB = measurePoints[measurePoints.length - 1];
+    const lineGeom = new THREE.BufferGeometry().setFromPoints([pA, pB]);
+    const line = new THREE.Line(lineGeom, new THREE.LineBasicMaterial({ color: 0x0b8888, depthTest: false }));
+    line.renderOrder = 998;
+    measureGroup.add(line);
+  }
+  measureOutput.hidden = false;
+  if (measurePoints.length === 1) {
+    measureOutput.textContent = `P1: (${pt.x.toFixed(2)}, ${pt.y.toFixed(2)}, ${pt.z.toFixed(2)}) — 请点选第 2 点`;
+  } else if (measurePoints.length === 2) {
+    const d = measurePoints[0].distanceTo(measurePoints[1]);
+    const dx = Math.abs(measurePoints[1].x - measurePoints[0].x);
+    const dy = Math.abs(measurePoints[1].y - measurePoints[0].y);
+    const dz = Math.abs(measurePoints[1].z - measurePoints[0].z);
+    measureOutput.textContent = `距离: ${d.toFixed(2)} mm (ΔX ${dx.toFixed(1)}, ΔY ${dy.toFixed(1)}, ΔZ ${dz.toFixed(1)}) · 再点第3点测角`;
+  } else {
+    const v1 = measurePoints[0].clone().sub(measurePoints[1]).normalize();
+    const v2 = measurePoints[2].clone().sub(measurePoints[1]).normalize();
+    const deg = THREE.MathUtils.radToDeg(Math.acos(Math.max(-1, Math.min(1, v1.dot(v2)))));
+    const d12 = measurePoints[0].distanceTo(measurePoints[1]);
+    const d23 = measurePoints[1].distanceTo(measurePoints[2]);
+    measureOutput.textContent = `L1=${d12.toFixed(2)}mm · L2=${d23.toFixed(2)}mm · 夹角 ${deg.toFixed(1)}°`;
+  }
+  markDirty();
+}
+
+// ---------------- Picking, Dragging, Camera Views & Gizmo ----------------
+
 function pick(event) {
   const rect = renderer.domElement.getBoundingClientRect();
   pointerNdc.set(
     ((event.clientX - rect.left) / rect.width) * 2 - 1,
     -((event.clientY - rect.top) / rect.height) * 2 + 1,
   );
-  raycaster.setFromCamera(pointerNdc, camera);
+  raycaster.setFromCamera(pointerNdc, activeCam);
   const meshList = [];
   for (const part of parts) {
     if (!part.object.visible || part.isSplat) continue;
@@ -1046,10 +822,7 @@ function pick(event) {
   const hitPt = new THREE.Vector3();
   for (const part of parts) {
     if (!part.object.visible || !part.isSplat) continue;
-    part.object.updateWorldMatrix(true, false);
-    worldBox.copy(part.baseBox).translate(
-      part.object.position.clone().sub(part.basePosition),
-    );
+    worldBox.copy(part.baseBox).translate(part.object.position.clone().sub(part.basePosition));
     if (raycaster.ray.intersectBox(worldBox, hitPt)) {
       const d = raycaster.ray.origin.distanceTo(hitPt);
       if (d < bestDist) {
@@ -1062,17 +835,19 @@ function pick(event) {
 }
 
 renderer.domElement.addEventListener("pointerdown", event => {
-  if (!moveMode) return;
+  if (!moveMode || measureMode) return;
   const hit = pick(event);
   if (!hit) return;
   selectPart(hit.partId);
   dragging = {
     plane: new THREE.Plane().setFromNormalAndCoplanarPoint(
-      camera.getWorldDirection(new THREE.Vector3()).negate(),
+      activeCam.getWorldDirection(new THREE.Vector3()).negate(),
       hit.point,
     ),
     start: hit.point.clone(),
     offsetStart: selected.userOffset.clone(),
+    undoSnap: captureSnapshot(),
+    moved: false,
   };
   controls.enabled = false;
   renderer.domElement.setPointerCapture(event.pointerId);
@@ -1084,20 +859,27 @@ renderer.domElement.addEventListener("pointermove", event => {
     ((event.clientX - rect.left) / rect.width) * 2 - 1,
     -((event.clientY - rect.top) / rect.height) * 2 + 1,
   );
-  raycaster.setFromCamera(pointerNdc, camera);
+  raycaster.setFromCamera(pointerNdc, activeCam);
   const point = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(dragging.plane, point)) return;
+  dragging.moved = true;
   selected.userOffset.copy(dragging.offsetStart).add(point.sub(dragging.start));
   applyTransforms();
   selectPart(selected.id);
 });
 renderer.domElement.addEventListener("pointerup", event => {
   if (!dragging) return;
+  if (dragging.moved) pushUndoSnapshot(dragging.undoSnap);
   dragging = null;
   controls.enabled = true;
   renderer.domElement.releasePointerCapture(event.pointerId);
 });
 renderer.domElement.addEventListener("click", event => {
+  if (measureMode) {
+    const hit = pick(event);
+    if (hit) addMeasurePoint(hit.point);
+    return;
+  }
   if (moveMode) return;
   const hit = pick(event);
   selectPart(hit ? hit.partId : null);
@@ -1106,7 +888,7 @@ loadState.addEventListener("click", () => {
   if (loadState.textContent.includes("serve.py")) loadState.hidden = true;
 });
 
-function frameView() {
+function setStandardView(viewKey) {
   const box = new THREE.Box3();
   for (const part of parts) if (part.object.visible) box.expandByObject(part.object);
   if (box.isEmpty()) box.setFromCenterAndSize(new THREE.Vector3(), new THREE.Vector3(100, 100, 100));
@@ -1114,41 +896,167 @@ function frameView() {
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z, 0.05);
   const distance = maxDim * 1.9;
-  camera.fov = 40;
+  const dirs = {
+    iso: new THREE.Vector3(1, 0.8, 1),
+    front: new THREE.Vector3(0, 0, 1),
+    back: new THREE.Vector3(0, 0, -1),
+    left: new THREE.Vector3(-1, 0, 0),
+    right: new THREE.Vector3(1, 0, 0),
+    top: new THREE.Vector3(0, 1, 0.001),
+  };
+  const dir = (dirs[viewKey] || dirs.iso).clone().normalize();
   controls.target.copy(center);
-  camera.position.copy(center).add(new THREE.Vector3(1, 0.8, 1).normalize().multiplyScalar(distance));
+  activeCam.position.copy(center).addScaledVector(dir, distance);
+  activeCam.up.set(0, 1, 0);
+  if (isOrtho) {
+    const halfH = distance * Math.tan(THREE.MathUtils.degToRad(perspCam.fov) * 0.5);
+    const aspect = Math.max(0.1, viewport.clientWidth / Math.max(1, viewport.clientHeight));
+    orthoCam.left = -halfH * aspect;
+    orthoCam.right = halfH * aspect;
+    orthoCam.top = halfH;
+    orthoCam.bottom = -halfH;
+    orthoCam.zoom = 1;
+  }
   controls.minDistance = maxDim * 0.02;
   controls.maxDistance = maxDim * 25;
-  camera.near = Math.max(1e-4, distance * 0.002);
-  camera.far = Math.max(distance * 60, maxDim * 40);
-  camera.updateProjectionMatrix();
+  activeCam.near = Math.max(1e-4, distance * 0.002);
+  activeCam.far = Math.max(distance * 60, maxDim * 40);
+  activeCam.updateProjectionMatrix();
   controls.update();
   grid.position.set(center.x, box.min.y - size.length() * 0.02, center.z);
   grid.scale.setScalar(maxDim / 50);
   markDirty();
 }
 
-function suffixOf(name) {
-  return name.slice(name.lastIndexOf(".")).toLowerCase();
+function frameView() {
+  setStandardView("iso");
 }
 
-async function parseBuffer(name, buffer) {
+function toggleProjection(forceOrtho = null) {
+  const next = forceOrtho !== null ? !!forceOrtho : !isOrtho;
+  if (next === isOrtho) return;
+  const aspect = Math.max(0.1, viewport.clientWidth / Math.max(1, viewport.clientHeight));
+  const dist = Math.max(1e-3, activeCam.position.distanceTo(controls.target));
+  if (next) {
+    const halfH = dist * Math.tan(THREE.MathUtils.degToRad(perspCam.fov) * 0.5);
+    orthoCam.left = -halfH * aspect;
+    orthoCam.right = halfH * aspect;
+    orthoCam.top = halfH;
+    orthoCam.bottom = -halfH;
+    orthoCam.zoom = 1;
+    orthoCam.position.copy(perspCam.position);
+    orthoCam.quaternion.copy(perspCam.quaternion);
+    orthoCam.up.copy(perspCam.up);
+    orthoCam.near = perspCam.near;
+    orthoCam.far = perspCam.far;
+    orthoCam.updateProjectionMatrix();
+    activeCam = orthoCam;
+  } else {
+    const dir = orthoCam.position.clone().sub(controls.target).normalize();
+    const newDist = dist / Math.max(0.05, orthoCam.zoom);
+    perspCam.position.copy(controls.target).addScaledVector(dir, newDist);
+    perspCam.quaternion.copy(orthoCam.quaternion);
+    perspCam.up.copy(orthoCam.up);
+    perspCam.aspect = aspect;
+    perspCam.updateProjectionMatrix();
+    activeCam = perspCam;
+  }
+  isOrtho = next;
+  controls.object = activeCam;
+  controls.update();
+  projToggle.textContent = isOrtho ? "正" : "透";
+  projToggle.setAttribute("aria-pressed", String(isOrtho));
+  markDirty();
+}
+
+function drawAxisGizmo() {
+  const ctx = axisCanvas.getContext("2d");
+  if (!ctx) return;
+  const w = axisCanvas.width, h = axisCanvas.height, cx = w * 0.5, cy = h * 0.5;
+  ctx.clearRect(0, 0, w, h);
+  const invQ = activeCam.quaternion.clone().invert();
+  const axes = [
+    { v: new THREE.Vector3(1, 0, 0), label: "X", color: "#ef4444" },
+    { v: new THREE.Vector3(0, 1, 0), label: "Y", color: "#16a34a" },
+    { v: new THREE.Vector3(0, 0, 1), label: "Z", color: "#2563eb" },
+  ].map(a => {
+    const p = a.v.clone().applyQuaternion(invQ);
+    return { ...a, x: p.x, y: p.y, z: p.z };
+  }).sort((a, b) => a.z - b.z);
+
+  const len = w * 0.31;
+  ctx.lineWidth = 3;
+  ctx.font = "bold 18px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const a of axes) {
+    const ex = cx + a.x * len;
+    const ey = cy - a.y * len;
+    ctx.strokeStyle = a.color;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    ctx.fillStyle = a.color;
+    ctx.beginPath();
+    ctx.arc(ex, ey, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.fillText(a.label, ex, ey + 1);
+  }
+}
+
+// ---------------- File & Companion Loading ----------------
+
+function suffixOf(name) {
+  const i = name.lastIndexOf(".");
+  return i >= 0 ? name.slice(i).toLowerCase() : "";
+}
+
+async function parseBuffer(name, buffer, resolveCompanion) {
   const suffix = suffixOf(name);
   if (suffix === ".ply") {
     const header = parsePlyHeader(buffer);
     if (header && header.isGaussian) {
-      return createGaussianSplatGroup(parseGaussianPly(buffer, header));
+      return splatCompositor.createProxyGroup(parseGaussianPly(buffer, header));
     }
+    const g = plyLoader.parse(buffer);
+    g.computeVertexNormals();
+    const grp = new THREE.Group();
+    grp.add(new THREE.Mesh(g));
+    return grp;
   }
-  const loader = LOADERS[suffix];
-  if (!loader) throw new Error(`不支持的格式 ${suffix}`);
-  if (loader instanceof GLTFLoader) {
-    const gltf = await loader.parseAsync(buffer, "");
+  if (suffix === ".splat") return splatCompositor.createProxyGroup(parseSplatFile(buffer));
+  if (suffix === ".spz") return splatCompositor.createProxyGroup(await parseSpzFile(buffer));
+  if (suffix === ".ksplat") return splatCompositor.createProxyGroup(parseKsplatFile(buffer));
+  if (suffix === ".sog") return splatCompositor.createProxyGroup(await parseSogFile(buffer));
+  if (suffix === ".stl") {
+    const g = stlLoader.parse(buffer);
+    g.computeVertexNormals();
+    const grp = new THREE.Group();
+    grp.add(new THREE.Mesh(g));
+    return grp;
+  }
+  if (suffix === ".obj") return parseObjWithMtl(buffer, resolveCompanion);
+  if (suffix === ".3mf") return parse3mfFile(buffer);
+  if (suffix === ".fbx") return parseFbxFile(buffer);
+  if (suffix === ".urdf") return parseUrdfFile(buffer, resolveCompanion);
+  if (suffix === ".step" || suffix === ".stp" || suffix === ".igs" || suffix === ".iges" || suffix === ".brep") {
+    return parseCadOcctFile(name, buffer);
+  }
+  if (suffix === ".glb" || suffix === ".gltf") {
+    const gltf = await gltfLoader.parseAsync(buffer, "");
     const group = new THREE.Group();
     gltf.scene.traverse(node => {
       if (node.isMesh) {
-        const mesh = new THREE.Mesh(node.geometry.clone());
+        const origMat = node.material;
+        if (origMat) {
+          const arr = Array.isArray(origMat) ? origMat : [origMat];
+          for (const m of arr) if (m) m.userData.hasOriginalMaterial = true;
+        }
+        const mesh = new THREE.Mesh(node.geometry.clone(), origMat);
         mesh.name = node.name || node.parent?.name || "";
+        mesh.userData.hasOriginalMaterial = !!origMat;
         node.updateWorldMatrix(true, false);
         mesh.applyMatrix4(node.matrixWorld);
         group.add(mesh);
@@ -1156,34 +1064,28 @@ async function parseBuffer(name, buffer) {
     });
     return group;
   }
-  if (loader instanceof OBJLoader) {
-    return loader.parse(new TextDecoder().decode(buffer));
-  }
-  const parsed = loader.parse(buffer);
-  if (parsed.isBufferGeometry) {
-    const group = new THREE.Group();
-    group.add(new THREE.Mesh(parsed));
-    return group;
-  }
-  return parsed;
+  throw new Error(`不支持的格式 ${suffix}`);
 }
 
 function objectsFromGroup(group, fallbackName) {
   if (group.userData?.isGaussianSplat) return [[fallbackName, group]];
+  if (group.userData?.urdfJoints) return [[fallbackName, group]];
   const meshes = [];
   group.traverse(node => { if (node.isMesh) meshes.push(node); });
   if (meshes.length <= 1) return [[fallbackName, group]];
   return meshes.map((mesh, index) => [`${fallbackName} · ${mesh.name || index + 1}`, mesh]);
 }
 
-async function addSource(name, buffer) {
-  const group = await parseBuffer(name, buffer);
+async function addSource(name, buffer, resolveCompanion = null) {
+  const group = await parseBuffer(name, buffer, resolveCompanion);
   let added = 0;
   for (const [partName, object] of objectsFromGroup(group, name)) {
     if (registerPart(partName, object)) added += 1;
   }
   if (!added) throw new Error(`${name} 中没有可用网格或高斯`);
   syncDefaultExplodeMax();
+  splatCompositor.syncParts(parts, selected);
+  refreshUrdfJointsUi();
   refreshPartsList();
   applyTransforms();
   return added;
@@ -1191,38 +1093,22 @@ async function addSource(name, buffer) {
 
 function splitConnectedMeshes() {
   const target = selected || (parts.length === 1 ? parts[0] : null);
-  if (!target) {
-    setStatus("请先在零件列表中选中要拆分的网格");
-    return 0;
-  }
-  if (target.isSplat) {
-    setStatus(`${target.name} 为 3DGS 高斯场景，无需按三角面拆分`);
-    return 0;
-  }
+  if (!target) { setStatus("请先在零件列表中选中要拆分的网格"); return 0; }
+  if (target.isSplat) { setStatus(`${target.name} 为 3DGS 高斯场景，无需按三角面拆分`); return 0; }
   const sourceMeshes = [];
   target.object.traverse(node => { if (node.isMesh) sourceMeshes.push(node); });
-  if (sourceMeshes.length !== 1) {
-    setStatus(`${target.name} 已包含多个子对象或不可拆分`);
-    return 0;
-  }
+  if (sourceMeshes.length !== 1) { setStatus(`${target.name} 已包含多个子对象或不可拆分`); return 0; }
   const mesh = sourceMeshes[0];
-  // Temporarily restore un-exploded local transform so vertex coordinates stay at base positions
   const savedPos = target.object.position.clone();
   target.object.position.copy(target.basePosition).add(target.userOffset);
   target.object.updateWorldMatrix(true, true);
 
   const geom = mesh.geometry;
   const posAttr = geom.attributes.position;
-  if (!posAttr) {
-    target.object.position.copy(savedPos);
-    return 0;
-  }
+  if (!posAttr) { target.object.position.copy(savedPos); return 0; }
   const indexAttr = geom.index;
   const triCount = indexAttr ? indexAttr.count / 3 : posAttr.count / 3;
-  if (triCount < 2) {
-    target.object.position.copy(savedPos);
-    return 0;
-  }
+  if (triCount < 2) { target.object.position.copy(savedPos); return 0; }
 
   const vMap = new Map();
   const triVerts = new Int32Array(triCount * 3);
@@ -1234,16 +1120,11 @@ function splitConnectedMeshes() {
       tmpV.fromBufferAttribute(posAttr, vi).applyMatrix4(mesh.matrixWorld);
       const key = `${Math.round(tmpV.x * 100)}_${Math.round(tmpV.y * 100)}_${Math.round(tmpV.z * 100)}`;
       let wid = vMap.get(key);
-      if (wid === undefined) {
-        wid = vertTris.length;
-        vMap.set(key, wid);
-        vertTris.push([]);
-      }
+      if (wid === undefined) { wid = vertTris.length; vMap.set(key, wid); vertTris.push([]); }
       triVerts[t * 3 + k] = wid;
       vertTris[wid].push(t);
     }
   }
-
   const visited = new Uint8Array(triCount);
   const components = [];
   const queue = new Int32Array(triCount);
@@ -1260,10 +1141,7 @@ function splitConnectedMeshes() {
         const adj = vertTris[triVerts[cur * 3 + k]];
         for (let a = 0; a < adj.length; a++) {
           const nt = adj[a];
-          if (!visited[nt]) {
-            visited[nt] = 1;
-            queue[qt++] = nt;
-          }
+          if (!visited[nt]) { visited[nt] = 1; queue[qt++] = nt; }
         }
       }
     }
@@ -1318,9 +1196,23 @@ function splitConnectedMeshes() {
 async function loadFiles(files) {
   loadState.hidden = false;
   try {
-    for (const file of files) {
+    const fileList = [...files];
+    const companionMap = new Map();
+    for (const f of fileList) {
+      companionMap.set(f.name.toLowerCase(), f);
+      if (f.webkitRelativePath) companionMap.set(f.webkitRelativePath.toLowerCase(), f);
+    }
+    const resolveCompanion = async ref => {
+      const clean = ref.replace(/^package:\/\/[^/]+\//i, "").replace(/^\.\//, "").toLowerCase();
+      const base = clean.split("/").pop();
+      const match = companionMap.get(clean) || companionMap.get(base);
+      return match ? await match.arrayBuffer() : null;
+    };
+    const primaries = fileList.filter(f => !COMPANION_EXTS.has(suffixOf(f.name)));
+    const targets = primaries.length ? primaries : fileList;
+    for (const file of targets) {
       loadState.textContent = `正在解析 ${file.name}…`;
-      await addSource(file.name, await file.arrayBuffer());
+      await addSource(file.name, await file.arrayBuffer(), resolveCompanion);
     }
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
@@ -1362,8 +1254,20 @@ async function loadPath(path) {
       }
       throw new Error(`HTTP ${response.status}`);
     }
+    const baseDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+    const resolveCompanion = async ref => {
+      const clean = ref.replace(/^package:\/\/[^/]+\//i, "");
+      const candidate = clean.startsWith("/") ? clean : `${baseDir}${clean}`;
+      const cUrl = resolvePath(candidate);
+      if (!cUrl) return null;
+      const res = await fetch(cUrl);
+      if (res.ok) return await res.arrayBuffer();
+      const baseOnly = `${baseDir}${clean.split("/").pop()}`;
+      const r2 = await fetch(resolvePath(baseOnly));
+      return r2.ok ? await r2.arrayBuffer() : null;
+    };
     const name = path.split("/").pop() || path;
-    await addSource(name, await response.arrayBuffer());
+    await addSource(name, await response.arrayBuffer(), resolveCompanion);
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
     document.body.dataset.viewerReady = "true";
@@ -1373,6 +1277,19 @@ async function loadPath(path) {
     loadState.textContent = `加载失败：${error.message}`;
   }
 }
+
+function downloadBlob(bytes, filename, mime = "application/octet-stream") {
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---------------- Event Listeners ----------------
 
 document.getElementById("file-input").addEventListener("change", event => {
   loadFiles([...event.target.files]);
@@ -1390,6 +1307,12 @@ viewport.addEventListener("drop", event => {
   event.preventDefault();
   if (event.dataTransfer?.files?.length) loadFiles([...event.dataTransfer.files]);
 });
+
+let explodeSnapBeforeDrag = null;
+explodeSlider.addEventListener("pointerdown", () => { explodeSnapBeforeDrag = captureSnapshot(); });
+explodeSlider.addEventListener("change", () => {
+  if (explodeSnapBeforeDrag) { pushUndoSnapshot(explodeSnapBeforeDrag); explodeSnapBeforeDrag = null; }
+});
 explodeSlider.addEventListener("input", () => {
   const maxDist = Math.max(1e-4, Number(explodeMaxInput.value) || 50);
   exactExplodeMm = (Number(explodeSlider.value) / 100) * maxDist;
@@ -1399,10 +1322,7 @@ explodeSlider.addEventListener("input", () => {
 explodeDistanceInput.addEventListener("input", () => {
   const dist = Math.max(0, Number(explodeDistanceInput.value) || 0);
   let maxDist = Math.max(1e-4, Number(explodeMaxInput.value) || 50);
-  if (dist > maxDist) {
-    maxDist = Number(dist.toPrecision(3));
-    explodeMaxInput.value = String(maxDist);
-  }
+  if (dist > maxDist) { maxDist = Number(dist.toPrecision(3)); explodeMaxInput.value = String(maxDist); }
   exactExplodeMm = dist;
   const pct = Math.min(100, Math.max(0, (exactExplodeMm / maxDist) * 100));
   explodeSlider.value = String(pct);
@@ -1416,10 +1336,14 @@ explodeMaxInput.addEventListener("change", () => {
   syncExplodeReadout();
   applyTransforms();
 });
-explodeModeSelect.addEventListener("change", applyTransforms);
+explodeModeSelect.addEventListener("change", () => {
+  pushUndoSnapshot(captureSnapshot());
+  applyTransforms();
+});
 splitPartsButton.addEventListener("click", splitConnectedMeshes);
 moveToggle.addEventListener("click", () => {
   moveMode = !moveMode;
+  if (moveMode && measureMode) measureToggle.click();
   moveToggle.setAttribute("aria-pressed", String(moveMode));
   controls.enabled = !moveMode || !dragging;
   renderer.domElement.style.cursor = moveMode ? "move" : "";
@@ -1427,12 +1351,14 @@ moveToggle.addEventListener("click", () => {
 for (const [idKey, axis] of [["offset-x", "x"], ["offset-y", "y"], ["offset-z", "z"]]) {
   document.getElementById(idKey).addEventListener("change", event => {
     if (!selected) return;
+    pushUndoSnapshot(captureSnapshot());
     selected.userOffset[axis] = Number(event.target.value) || 0;
     applyTransforms();
   });
 }
 document.getElementById("reset-part").addEventListener("click", () => {
   if (!selected) return;
+  pushUndoSnapshot(captureSnapshot());
   selected.userOffset.set(0, 0, 0);
   applyTransforms();
   selectPart(selected.id);
@@ -1441,6 +1367,7 @@ document.getElementById("delete-part").addEventListener("click", () => {
   if (selected) removePart(selected.id);
 });
 document.getElementById("reset-all").addEventListener("click", () => {
+  pushUndoSnapshot(captureSnapshot());
   for (const part of parts) part.userOffset.set(0, 0, 0);
   exactExplodeMm = 0;
   syncExplodeReadout();
@@ -1448,6 +1375,64 @@ document.getElementById("reset-all").addEventListener("click", () => {
   selectPart(selected?.id ?? null);
 });
 document.getElementById("clear-model").addEventListener("click", clearAllParts);
+undoBtn.addEventListener("click", undo);
+redoBtn.addEventListener("click", redo);
+
+materialModeSelect.addEventListener("change", () => {
+  for (const p of parts) applyMaterialModeToPart(p);
+  selectPart(selected?.id ?? null);
+  markDirty();
+});
+shConventionSelect.addEventListener("change", () => {
+  splatCompositor.shConvention = Number(shConventionSelect.value) | 0;
+  markDirty();
+});
+clipToggle.addEventListener("click", () => {
+  const next = clipToggle.getAttribute("aria-pressed") !== "true";
+  clipToggle.setAttribute("aria-pressed", String(next));
+  clipControls.hidden = !next;
+  updateClipPlanes();
+});
+for (const id of ["clip-xmin", "clip-xmax", "clip-ymin", "clip-ymax", "clip-zmin", "clip-zmax"]) {
+  document.getElementById(id).addEventListener("input", updateClipPlanes);
+}
+measureToggle.addEventListener("click", () => {
+  measureMode = !measureMode;
+  if (measureMode && moveMode) moveToggle.click();
+  measureToggle.setAttribute("aria-pressed", String(measureMode));
+  renderer.domElement.style.cursor = measureMode ? "crosshair" : "";
+});
+document.getElementById("measure-clear").addEventListener("click", clearMeasurements);
+document.getElementById("export-glb").addEventListener("click", () => {
+  try {
+    const bytes = exportMeshPartsToGlb(parts);
+    downloadBlob(bytes, "scene-export.glb", "model/gltf-binary");
+  } catch (err) { setStatus(`导出失败：${err.message}`); }
+});
+document.getElementById("export-ply").addEventListener("click", () => {
+  const splatPart = (selected && selected.isSplat ? selected : null) || parts.find(p => p.isSplat);
+  if (!splatPart) { setStatus("当前没有可导出的 3DGS 模型"); return; }
+  const bytes = encodeGaussianPly(splatPart);
+  downloadBlob(bytes, `${splatPart.name.replace(/\.[^.]+$/, "")}_sh${splatPart.shDegree}.ply`);
+});
+
+projToggle.addEventListener("click", () => toggleProjection());
+wireframeToggle.addEventListener("click", () => {
+  wireframeMode = !wireframeMode;
+  wireframeToggle.setAttribute("aria-pressed", String(wireframeMode));
+  for (const p of parts) applyMaterialModeToPart(p);
+  markDirty();
+});
+gridToggle.addEventListener("click", () => {
+  grid.visible = !grid.visible;
+  gridToggle.setAttribute("aria-pressed", String(grid.visible));
+  markDirty();
+});
+document.getElementById("view-strip").addEventListener("click", event => {
+  const btn = event.target.closest("button[data-view]");
+  if (btn) setStandardView(btn.dataset.view);
+});
+axisCanvas.addEventListener("click", () => setStandardView("iso"));
 document.getElementById("fit-view").addEventListener("click", frameView);
 const viewportHint = document.getElementById("viewport-hint");
 const toggleHelpButton = document.getElementById("toggle-help");
@@ -1456,41 +1441,59 @@ toggleHelpButton.addEventListener("click", () => {
   viewportHint.hidden = nextHidden;
   toggleHelpButton.setAttribute("aria-pressed", String(!nextHidden));
 });
+
 window.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const lk = event.key.toLowerCase();
+    if (lk === "z" && !event.shiftKey) { event.preventDefault(); undo(); return; }
+    if (lk === "y" || (lk === "z" && event.shiftKey)) { event.preventDefault(); redo(); return; }
+  }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.target?.closest?.("input, select, textarea")) return;
   const k = event.key.toLowerCase();
-  if (k === "f") {
-    event.preventDefault();
-    frameView();
-  } else if (k === "r") {
-    event.preventDefault();
-    document.getElementById("reset-all").click();
-  } else if (k === "m" && !moveToggle.disabled) {
-    event.preventDefault();
-    moveToggle.click();
-  } else if (k === "h" && selected) {
+  if (k === "f") { event.preventDefault(); frameView(); }
+  else if (k === "r") { event.preventDefault(); document.getElementById("reset-all").click(); }
+  else if (k === "p") { event.preventDefault(); toggleProjection(); }
+  else if (k === "w") { event.preventDefault(); wireframeToggle.click(); }
+  else if (k === "g") { event.preventDefault(); gridToggle.click(); }
+  else if (k === "d") { event.preventDefault(); measureToggle.click(); }
+  else if (k === "m" && !moveToggle.disabled) { event.preventDefault(); moveToggle.click(); }
+  else if (k === "h" && selected) {
     event.preventDefault();
     selected.object.visible = !selected.object.visible;
     const row = partsList.querySelector(`.part-row[data-part="${selected.id}"] input[type="checkbox"]`);
     if (row) row.checked = selected.object.visible;
+    if (selected.isSplat) splatCompositor.markDirty();
     summarize();
     markDirty();
   } else if ((event.key === "Delete" || event.key === "Backspace") && selected) {
     event.preventDefault();
     removePart(selected.id);
-  } else if (event.key === "?" || (event.key === "/" && event.shiftKey)) {
+  } else if (event.key === "0") { event.preventDefault(); setStandardView("iso"); }
+  else if (event.key === "1") { event.preventDefault(); setStandardView("front"); }
+  else if (event.key === "2") { event.preventDefault(); setStandardView("back"); }
+  else if (event.key === "3") { event.preventDefault(); setStandardView("left"); }
+  else if (event.key === "4") { event.preventDefault(); setStandardView("right"); }
+  else if (event.key === "5") { event.preventDefault(); setStandardView("top"); }
+  else if (event.key === "?" || (event.key === "/" && event.shiftKey)) {
     event.preventDefault();
     toggleHelpButton.click();
   }
 });
 
+// ---------------- Render Loop & Debug API ----------------
+
 function resize() {
   const width = viewport.clientWidth;
   const height = viewport.clientHeight;
   if (!width || !height) return;
-  camera.aspect = width / height;
-  camera.updateProjectionMatrix();
+  const aspect = width / height;
+  perspCam.aspect = aspect;
+  perspCam.updateProjectionMatrix();
+  const halfH = (orthoCam.top - orthoCam.bottom) * 0.5 || 50;
+  orthoCam.left = -halfH * aspect;
+  orthoCam.right = halfH * aspect;
+  orthoCam.updateProjectionMatrix();
   renderer.setSize(width, height, false);
   markDirty();
 }
@@ -1500,21 +1503,19 @@ renderer.setAnimationLoop(() => {
   const moved = controls.update();
   if (!moved && !renderDirty) return;
   renderDirty = moved;
-  const camDist = Math.max(1e-3, camera.position.distanceTo(controls.target));
+  const t0 = performance.now();
+  const camDist = Math.max(1e-3, activeCam.position.distanceTo(controls.target));
   const desiredNear = Math.max(1e-4, camDist * 0.002);
   const desiredFar = Math.max(camDist * 50, assemblyCache.span * 40, 200);
-  if (Math.abs(camera.near - desiredNear) / camera.near > 0.1 || Math.abs(camera.far - desiredFar) / camera.far > 0.1) {
-    camera.near = desiredNear;
-    camera.far = desiredFar;
-    camera.updateProjectionMatrix();
+  if (Math.abs(activeCam.near - desiredNear) / activeCam.near > 0.1 || Math.abs(activeCam.far - desiredFar) / activeCam.far > 0.1) {
+    activeCam.near = desiredNear;
+    activeCam.far = desiredFar;
+    activeCam.updateProjectionMatrix();
   }
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (part.isSplat && part.object.visible && part.object.userData.prepareSplat) {
-      part.object.userData.prepareSplat(renderer, camera);
-    }
-  }
-  renderer.render(scene, camera);
+  splatCompositor.prepareFrame(activeCam, isInteracting, lastDrawMs);
+  renderer.render(scene, activeCam);
+  drawAxisGizmo();
+  lastDrawMs = performance.now() - t0;
 });
 
 window.viewerDebug = {
@@ -1543,6 +1544,7 @@ window.viewerDebug = {
     const part = parts.find(item => item.name === name || item.id === name);
     return part ? part.renderStructure : null;
   },
+  splatInstanceCount: () => splatCompositor.geom?.instanceCount ?? 0,
   selected: () => selected?.id ?? null,
   explode: () => Number(explodeSlider.value),
   explodeDistanceMm: () => exactExplodeMm,
@@ -1577,6 +1579,7 @@ window.viewerDebug = {
     const part = parts.find(item => item.name === name || item.id === name);
     if (!part) return false;
     part.object.visible = visible;
+    if (part.isSplat) splatCompositor.markDirty();
     markDirty();
     return true;
   },
@@ -1584,12 +1587,51 @@ window.viewerDebug = {
     const part = parts.find(item => item.name === name || item.id === name);
     return part ? part.object.visible : null;
   },
+  isOrtho: () => isOrtho,
+  setProjection: ortho => toggleProjection(ortho),
+  setView: setStandardView,
+  setMaterialMode: mode => {
+    materialModeSelect.value = mode;
+    materialModeSelect.dispatchEvent(new Event("change"));
+  },
+  setShConvention: conv => {
+    shConventionSelect.value = String(conv);
+    shConventionSelect.dispatchEvent(new Event("change"));
+  },
+  setClipActive: active => {
+    clipToggle.setAttribute("aria-pressed", String(!!active));
+    clipControls.hidden = !active;
+    updateClipPlanes();
+  },
+  setClipAxis: (axis, minPct, maxPct) => {
+    document.getElementById(`clip-${axis}min`).value = String(minPct);
+    document.getElementById(`clip-${axis}max`).value = String(maxPct);
+    updateClipPlanes();
+  },
+  measurePointCount: () => measurePoints.length,
+  addMeasurePoint: (x, y, z) => addMeasurePoint(new THREE.Vector3(x, y, z)),
+  measureText: () => measureOutput.textContent,
+  undo,
+  redo,
+  urdfJointCount: () => parts.reduce((s, p) => s + (p.urdfJoints?.length || 0), 0),
+  setUrdfJointValue: (idx, val) => {
+    const list = parts.flatMap(p => p.urdfJoints || []);
+    if (!list[idx]) return false;
+    applyUrdfJointValue(list[idx], val);
+    return true;
+  },
+  exportGlbBytes: () => Array.from(exportMeshPartsToGlb(parts).slice(0, 12)),
+  exportPlyBytes: name => {
+    const p = parts.find(item => item.name === name || item.id === name);
+    if (!p?.isSplat) return null;
+    return Array.from(encodeGaussianPly(p).slice(0, 12));
+  },
   loadPath,
   screen: name => {
     const part = parts.find(item => item.name === name || item.id === name);
     if (!part) return null;
     const box = new THREE.Box3().setFromObject(part.object);
-    const point = box.getCenter(new THREE.Vector3()).project(camera);
+    const point = box.getCenter(new THREE.Vector3()).project(activeCam);
     const rect = renderer.domElement.getBoundingClientRect();
     return [
       rect.left + ((point.x + 1) / 2) * rect.width,
@@ -1599,7 +1641,6 @@ window.viewerDebug = {
 };
 if (window.lucide) window.lucide.createIcons();
 
-// Auto-load from ?model=<relative-path> for shared deployments
 const modelParam = new URLSearchParams(location.search).get("model");
 if (modelParam) {
   loadPath(modelParam);
