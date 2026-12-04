@@ -671,6 +671,37 @@ class UniversalViewerTests(unittest.TestCase):
             self.assertFalse(errors, errors)
             browser.close()
 
+    def test_tauri_ipc_desktop_path_and_launch_files(self):
+        errors = []
+        stl_bytes = list((FIXTURES / "cube_a.stl").read_bytes())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                headless=True,
+                args=["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader"],
+            )
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.add_init_script(f"""(() => {{
+                const bytes = new Uint8Array({json.dumps(stl_bytes)});
+                window.__TAURI__ = {{
+                    core: {{
+                        invoke: async (cmd, args) => {{
+                            if (cmd === 'get_launch_files') return ['C:\\\\models\\\\launch_cube.stl'];
+                            if (cmd === 'read_local_file' && args?.path?.endsWith('launch_cube.stl')) {{
+                                return bytes.buffer.slice(0);
+                            }}
+                            throw new Error('not found: ' + args?.path);
+                        }}
+                    }}
+                }};
+            }})();""")
+            page.goto(self.standalone.resolve().as_uri())
+            page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
+            self.assertEqual(page.evaluate("window.viewerDebug.partNames()"), ["launch_cube.stl"])
+            self.assertTrue(page.locator("#empty-dropzone").is_hidden())
+            self.assertFalse(errors, errors)
+            browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()

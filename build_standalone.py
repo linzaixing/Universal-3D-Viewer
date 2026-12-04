@@ -66,6 +66,7 @@ def build_standalone(output_path: Path = ROOT / "index.html") -> Path:
     if scripts not in document:
         raise ValueError("template module placeholder not replaced")
     output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(document, encoding="utf-8")
     return output_path
 

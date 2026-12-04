@@ -31,6 +31,9 @@ const plyLoader = new PLYLoader();
 const gltfLoader = new GLTFLoader();
 
 const viewport = document.getElementById("viewport");
+const viewerArea = document.getElementById("viewer-area");
+const emptyDropzone = document.getElementById("empty-dropzone");
+const statusDot = document.getElementById("status-dot");
 const partsList = document.getElementById("parts-list");
 const statusLine = document.getElementById("status-line");
 const loadState = document.getElementById("load-state");
@@ -424,7 +427,7 @@ function removePart(idOrName) {
     controls.enabled = true;
     refreshPartsList();
     selectPart(null);
-    setStatus("未加载模型");
+    summarize();
     markDirty();
     return true;
   }
@@ -628,6 +631,8 @@ function applyPartOpacity(part, value) {
 }
 
 function summarize() {
+  if (emptyDropzone) emptyDropzone.hidden = parts.length > 0;
+  if (statusDot) statusDot.classList.toggle("active", parts.length > 0);
   if (!parts.length) {
     setStatus("未加载模型");
     return;
@@ -710,7 +715,7 @@ function clearAllParts() {
   controls.enabled = true;
   refreshPartsList();
   selectPart(null);
-  setStatus("未加载模型");
+  summarize();
   markDirty();
 }
 
@@ -1054,7 +1059,9 @@ async function parseBuffer(name, buffer, resolveCompanion) {
           const arr = Array.isArray(origMat) ? origMat : [origMat];
           for (const m of arr) if (m) m.userData.hasOriginalMaterial = true;
         }
-        const mesh = new THREE.Mesh(node.geometry.clone(), origMat);
+        const g = node.geometry.clone();
+        g.computeBoundingBox();
+        const mesh = new THREE.Mesh(g, origMat);
         mesh.name = node.name || node.parent?.name || "";
         mesh.userData.hasOriginalMaterial = !!origMat;
         node.updateWorldMatrix(true, false);
@@ -1224,6 +1231,17 @@ async function loadFiles(files) {
   }
 }
 
+function getTauriInvoke() {
+  return window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke || null;
+}
+
+function toArrayBuffer(raw) {
+  if (raw instanceof ArrayBuffer) return raw;
+  if (ArrayBuffer.isView(raw)) return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+  if (Array.isArray(raw)) return new Uint8Array(raw).buffer;
+  throw new Error("无效的二进制文件响应");
+}
+
 function resolvePath(path) {
   const trimmed = path.trim();
   if (!trimmed) return null;
@@ -1234,6 +1252,43 @@ function resolvePath(path) {
 }
 
 async function loadPath(path) {
+  const trimmed = path.trim();
+  const tauriInvoke = getTauriInvoke();
+  if (tauriInvoke && trimmed && !/^https?:\/\//.test(trimmed)) {
+    loadState.hidden = false;
+    loadState.textContent = `正在读取 ${trimmed}…`;
+    try {
+      const mainBuf = toArrayBuffer(await tauriInvoke("read_local_file", { path: trimmed }));
+      const lastSep = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+      const baseDir = lastSep >= 0 ? trimmed.slice(0, lastSep + 1) : "";
+      const resolveCompanion = async ref => {
+        const clean = ref.replace(/^package:\/\/[^/]+\//i, "").replace(/^\.\//, "");
+        const candidates = [
+          (/^([A-Za-z]:[\\/]|\/)/.test(clean) ? clean : `${baseDir}${clean}`),
+          `${baseDir}${clean.split(/[\\/]/).pop()}`,
+        ];
+        for (const cand of candidates) {
+          try {
+            return toArrayBuffer(await tauriInvoke("read_local_file", { path: cand }));
+          } catch {
+            // Try next fallback path
+          }
+        }
+        return null;
+      };
+      const name = (lastSep >= 0 ? trimmed.slice(lastSep + 1) : trimmed) || trimmed;
+      await addSource(name, mainBuf, resolveCompanion);
+      frameView();
+      selectPart(parts[parts.length - 1]?.id ?? null);
+      document.body.dataset.viewerReady = "true";
+      loadState.hidden = true;
+    } catch (error) {
+      console.error(error);
+      loadState.textContent = `加载失败：${error.message || error}`;
+    }
+    return;
+  }
+
   const url = resolvePath(path);
   if (!url) {
     const message = location.protocol === "file:"
@@ -1302,9 +1357,18 @@ document.getElementById("path-form").addEventListener("submit", event => {
   event.preventDefault();
   loadPath(document.getElementById("path-input").value);
 });
-viewport.addEventListener("dragover", event => event.preventDefault());
+viewport.addEventListener("dragover", event => {
+  event.preventDefault();
+  viewerArea?.classList.add("drag-active");
+});
+viewport.addEventListener("dragleave", event => {
+  if (!event.relatedTarget || !viewerArea?.contains(event.relatedTarget)) {
+    viewerArea?.classList.remove("drag-active");
+  }
+});
 viewport.addEventListener("drop", event => {
   event.preventDefault();
+  viewerArea?.classList.remove("drag-active");
   if (event.dataTransfer?.files?.length) loadFiles([...event.dataTransfer.files]);
 });
 
@@ -1644,4 +1708,13 @@ if (window.lucide) window.lucide.createIcons();
 const modelParam = new URLSearchParams(location.search).get("model");
 if (modelParam) {
   loadPath(modelParam);
+} else {
+  const tauriInvoke = getTauriInvoke();
+  if (tauriInvoke) {
+    tauriInvoke("get_launch_files").then(async files => {
+      if (Array.isArray(files) && files.length) {
+        for (const f of files) await loadPath(f);
+      }
+    }).catch(() => {});
+  }
 }
