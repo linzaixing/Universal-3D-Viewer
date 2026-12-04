@@ -747,7 +747,6 @@ void main() {
   vec3 aCovA = vec3(d0.w, d1.xy);
   vec3 aCovB = vec3(d1.zw, d2.x);
   vec4 aColor = vec4(d2.yzw, d3.x);
-  float selFlag = d3.y;
   vec4 p = vec4(aPos, 1.0);
   vec3 t = vec3(dot(uW[0], p), dot(uW[1], p), dot(uW[2], p));
   if (!finite1(t.z) || t.z <= uNear || aColor.a < 1.0 / 255.0) { rejectSplat(); return; }
@@ -796,9 +795,6 @@ void main() {
   }
   vLocal = 3.0 * aCorner;
   ${hasSh ? "if (d3.z > 0.5) { vec3 dirW = normalize(aPos - uCamPosWorld); aColor.rgb = max(vec3(0.0), aColor.rgb + evalSh(idx, vec3(dirW.x, -dirW.y, -dirW.z))); }" : ""}
-  if (selFlag > 0.5) {
-    aColor.rgb = mix(aColor.rgb, vec3(1.0, 0.62, 0.12), 0.14);
-  }
   vColor = vec4(clamp(aColor.rgb, 0.0, 1.0), aColor.a);
   vec2 pixel = center + axis1 * vLocal.x + axis2 * vLocal.y;
   gl_Position = vec4(2.0 * pixel.x / uRes.x - 1.0, 1.0 - 2.0 * pixel.y / uRes.y, 0.0, 1.0);
@@ -912,7 +908,7 @@ export class GlobalSplatCompositor {
     this.renderer = renderer;
     this.onNeedRender = onNeedRender;
     this.entries = []; // { part, parsed, object }
-    this.shConvention = 0; // 0=e3nn, 1=standard 3DGS
+    this.shConvention = 1; // 0=e3nn(PanSplat), 1=standard 3DGS (default)
     this.clipActive = false;
     this.clipMin = new THREE.Vector3(-1e6, -1e6, -1e6);
     this.clipMax = new THREE.Vector3(1e6, 1e6, 1e6);
@@ -1220,9 +1216,11 @@ export class GlobalSplatCompositor {
       }
     }
 
-    const stride = (isInteracting && lastDrawMs > 120 && this.totalCount > 150000)
-      ? Math.max(1, Math.ceil(this.totalCount / 60000))
-      : 1;
+    // Always render every splat. Dropping splats by stride during interaction made the
+    // visible subset (and therefore the average color) pop between frames, which read as
+    // flickering. The async radix sorter already keeps interaction responsive without
+    // discarding geometry.
+    const stride = 1;
 
     if (changed || stride !== this.lastStride) {
       this.lastW2c.set(w2c);
