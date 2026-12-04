@@ -60,14 +60,36 @@
       flex: 1; text-align: left; border: 0; background: none; color: var(--ink);
       font-size: 12px; padding: 2px 0; overflow-wrap: anywhere; line-height: 1.35;
     }
+    .part-delete {
+      width: 22px; height: 22px; flex: none; display: grid; place-items: center;
+      border: 1px solid transparent; border-radius: 3px; background: none; color: #64748b; font-size: 13px; line-height: 1; padding: 0;
+    }
+    .part-delete:hover { color: #dc2626; background: #fee2e2; border-color: #fecaca; }
     .opacity-row { flex-basis: 100%; display: flex; align-items: center; gap: 6px; padding: 2px 2px 4px; margin-top: 1px; }
     .opacity-row .opacity-label { font-size: 10px; color: var(--muted); flex: none; white-space: nowrap; }
     .opacity-row input[type="range"] { flex: 1; height: 18px; accent-color: var(--teal); cursor: pointer; }
     .opacity-row .opacity-value { font-size: 10px; color: var(--muted); width: 28px; text-align: right; flex: none; font-variant-numeric: tabular-nums; }
+    .sh-row { flex-basis: 100%; display: flex; align-items: center; gap: 6px; padding: 2px 2px 3px; }
+    .sh-row .sh-label { font-size: 10px; color: var(--muted); flex: none; white-space: nowrap; }
+    .sh-row select {
+      flex: 1; height: 24px; border: 1px solid #bccbd1; border-radius: 3px;
+      padding: 0 5px; font-size: 10px; color: var(--ink); background: #fff;
+    }
+    .sh-row .sh-cap { font-size: 10px; color: #076d70; background: #e9f5f4; padding: 2px 5px; border-radius: 3px; flex: none; }
+    .sh-pipeline-badge {
+      flex-basis: 100%; font-size: 10px; color: #37546a; background: #f1f5f9;
+      border: 1px solid #d8e1e5; border-radius: 3px; padding: 4px 6px; line-height: 1.45; margin-top: 2px;
+    }
     .empty-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
-    .slider-row { display: flex; align-items: center; gap: 10px; }
-    .slider-row input[type="range"] { flex: 1; accent-color: var(--teal); }
-    .slider-row output { width: 42px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+    .slider-row { display: flex; align-items: center; gap: 8px; }
+    .slider-row input[type="range"] { flex: 1; accent-color: var(--teal); min-width: 80px; }
+    .slider-row output { min-width: 78px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11px; white-space: nowrap; }
+    .explode-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    .explode-meta label { font-size: 10px; color: var(--muted); display: block; margin-bottom: 3px; }
+    .explode-meta input, .explode-meta select {
+      width: 100%; height: 28px; border: 1px solid #bccbd1; border-radius: 4px;
+      padding: 0 6px; font-size: 11px; color: var(--ink); background: #fff; font-variant-numeric: tabular-nums;
+    }
     .move-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; font-size: 12px; }
     .move-row button[aria-pressed="true"] { background: #e2f1f0; border-color: var(--teal); color: #076d70; }
     .toggle-button { height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: #37546a; display: inline-flex; align-items: center; gap: 6px; }
@@ -89,6 +111,18 @@
     .icon-button { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid #d1dde0; border-radius: 5px; background: #fff; color: #314959; }
     .icon-button:hover { color: var(--teal); border-color: var(--teal); }
     .icon-button svg { width: 18px; height: 18px; }
+    .icon-button[aria-pressed="true"] { color: #076d70; border-color: var(--teal); background: #e9f5f4; }
+    .viewport-hint {
+      position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2;
+      max-width: calc(100% - 24px); padding: 6px 12px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.88); border: 1px solid #d1dde0;
+      backdrop-filter: blur(6px); color: #37546a; font-size: 11px; line-height: 1.4;
+      text-align: center; pointer-events: none; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+    }
+    .viewport-hint kbd {
+      display: inline-block; padding: 0 4px; margin: 0 1px; border-radius: 3px;
+      background: #eef2f3; border: 1px solid #cbd5e1; font-family: inherit; font-size: 10px; font-weight: 600; color: #1e293b;
+    }
     .footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px; border-top: 1px solid var(--line); background: #fff; color: var(--muted); font-size: 11px; }
     #status-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     @media (max-width: 760px) {
@@ -111,9 +145,9 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"><i data-lucide="box"></i></span>
-        <span><strong>通用模型查看器</strong><br><small>STL / OBJ / PLY / GLB</small></span>
+        <span><strong>通用模型查看器</strong><br><small>STL / OBJ / PLY / GLB / 3DGS SH4</small></span>
       </div>
-      <button id="open-button" class="open-button" type="button"><i data-lucide="folder-open" aria-hidden="true"></i>打开文件</button>
+      <button id="open-button" class="open-button" type="button" title="选择本地文件添加到当前场景"><i data-lucide="folder-open" aria-hidden="true"></i>添加文件</button>
       <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf" multiple hidden>
       <form id="path-form" class="path-form">
         <input id="path-input" type="text" placeholder="模型路径或 URL（绝对路径需先运行 serve.py 并经 http 打开）" aria-label="模型路径或 URL">
@@ -129,8 +163,31 @@
         <section class="side-section">
           <h2 class="section-label">爆炸图</h2>
           <div class="slider-row">
-            <input id="explode-slider" type="range" min="0" max="100" value="0" aria-label="爆炸程度">
-            <output id="explode-output" for="explode-slider">0%</output>
+            <input id="explode-slider" type="range" min="0" max="100" step="0.5" value="0" aria-label="爆炸距离滑动条">
+            <output id="explode-output" for="explode-slider">0% · 0.0 mm</output>
+          </div>
+          <div class="explode-meta">
+            <div>
+              <label for="explode-distance">爆炸距离 (mm)</label>
+              <input id="explode-distance" type="number" min="0" step="any" value="0">
+            </div>
+            <div>
+              <label for="explode-max">最大距离 (mm)</label>
+              <input id="explode-max" type="number" min="0.001" step="any" value="50">
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label for="explode-mode">展开方向</label>
+              <select id="explode-mode">
+                <option value="radial-prop" selected>质心比例径向（推荐）</option>
+                <option value="radial-uniform">质心等距径向</option>
+                <option value="x">沿 X 轴展开</option>
+                <option value="y">沿 Y 轴展开</option>
+                <option value="z">沿 Z 轴展开</option>
+              </select>
+            </div>
+          </div>
+          <div class="action-row">
+            <button id="split-parts" type="button" title="将单个网格内的多个不相连几何体拆分为独立零件">拆分连通零件</button>
           </div>
           <div class="move-row">
             <span>拖动移动零件</span>
@@ -143,19 +200,25 @@
           </div>
           <div class="action-row">
             <button id="reset-part" type="button">复位选中</button>
+            <button id="delete-part" type="button">删除选中</button>
             <button id="reset-all" type="button">全部复位</button>
-            <button id="clear-model" type="button">清空模型</button>
+            <button id="clear-model" type="button">清空全部</button>
           </div>
         </section>
         <section class="side-section">
           <h2 class="section-label">选中</h2>
           <p class="empty-hint" id="selected-name" style="margin:0">未选中零件</p>
+          <div id="render-pipeline-info" class="sh-pipeline-badge" hidden></div>
         </section>
       </aside>
       <section class="viewer-area" aria-label="三维视口">
         <div id="viewport"></div>
         <div class="toolbar">
-          <button id="fit-view" class="icon-button" type="button" title="适配视口" aria-label="适配视口"><i data-lucide="scan"></i></button>
+          <button id="toggle-help" class="icon-button" type="button" title="显示或隐藏操作说明 (?)" aria-label="操作说明" aria-pressed="true"><i data-lucide="circle-help"></i></button>
+          <button id="fit-view" class="icon-button" type="button" title="适配视口 (F)" aria-label="适配视口"><i data-lucide="scan"></i></button>
+        </div>
+        <div id="viewport-hint" class="viewport-hint" role="note" aria-label="操作说明">
+          左键拖动旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>R</kbd> 复位 · <kbd>M</kbd> 移动 · <kbd>H</kbd> 显隐 · <kbd>Del</kbd> 删除
         </div>
         <div id="load-state" class="load-state" hidden></div>
       </section>
