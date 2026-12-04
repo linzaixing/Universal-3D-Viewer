@@ -29,11 +29,14 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Install JS Build Tools
+        run: npm install --no-save esbuild@0.28.2 @tauri-apps/cli@2
+
+      - name: Build Standalone Frontend
+        run: python build_standalone.py --output dist/index.html
+
       - name: Build Tauri Windows Installer & Executable
-        run: |
-          npm install --no-save esbuild@0.28.2 @tauri-apps/cli@2
-          python build_standalone.py --output dist/index.html
-          npx tauri build --bundles nsis
+        run: npx tauri build --bundles nsis
 
       - name: Collect Windows Artifacts
         shell: pwsh

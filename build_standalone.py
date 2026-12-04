@@ -18,16 +18,26 @@ ESBUILD_VERSION = "0.28.2"
 def find_esbuild() -> list[str]:
     direct = shutil.which("esbuild")
     if direct:
-        return [direct]
-    for ext in (".cmd", ".exe", ""):
+        return ["cmd", "/c", direct] if direct.lower().endswith((".cmd", ".bat")) else [direct]
+    win_exe = ROOT / "node_modules" / "@esbuild" / "win32-x64" / "esbuild.exe"
+    if win_exe.is_file():
+        return [str(win_exe)]
+    for candidate in sorted((ROOT / "node_modules" / "@esbuild").glob("*/esbuild*")):
+        if candidate.is_file() and candidate.suffix.lower() in (".exe", ""):
+            return [str(candidate)]
+    for ext in (".exe", "", ".cmd"):
         local_bin = ROOT / "node_modules" / ".bin" / f"esbuild{ext}"
         if local_bin.is_file():
-            return [str(local_bin)]
+            p = str(local_bin)
+            return ["cmd", "/c", p] if p.lower().endswith((".cmd", ".bat")) else [p]
     for candidate in sorted((Path.home() / ".npm" / "_npx").glob("*/node_modules/esbuild/bin/esbuild*")):
         if candidate.is_file():
-            return [str(candidate)]
+            p = str(candidate)
+            return ["cmd", "/c", p] if p.lower().endswith((".cmd", ".bat")) else [p]
     npx_bin = shutil.which("npx") or "npx"
-    return [npx_bin, "--yes", f"esbuild@{ESBUILD_VERSION}"]
+    return (["cmd", "/c", npx_bin] if npx_bin.lower().endswith((".cmd", ".bat")) else [npx_bin]) + [
+        "--yes", f"esbuild@{ESBUILD_VERSION}"
+    ]
 
 
 def bundle_app() -> str:
