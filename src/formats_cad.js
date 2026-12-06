@@ -36,7 +36,7 @@ function parseMtlText(text) {
   return mats;
 }
 
-export async function parseObjWithMtl(buffer, resolveCompanion) {
+export async function parseObjWithMtl(buffer, resolveCompanion, imageCompanions = []) {
   const text = new TextDecoder().decode(buffer);
   const group = objLoader.parse(text);
   const mtlMatch = text.match(/^\s*mtllib\s+(.+)$/im);
@@ -48,16 +48,50 @@ export async function parseObjWithMtl(buffer, resolveCompanion) {
   const mtlMap = parseMtlText(new TextDecoder().decode(mtlBuf));
 
   const texCache = new Map();
+  const textureWarnings = [];
   async function loadTex(fileRef) {
     if (!fileRef) return null;
     if (texCache.has(fileRef)) return texCache.get(fileRef);
-    const imgBuf = await resolveCompanion(fileRef);
-    if (!imgBuf) return null;
+    let imgBuf = await resolveCompanion(fileRef);
+    let pickedName = null;
+    if (!imgBuf && imageCompanions.length) {
+      // MTL 里写的贴图名和实际文件不一致时的回退：同名词干前缀 → 唯一贴图
+      const stem = fileRef.split(/[\\/]/).pop().replace(/\.[^.]+$/, "").toLowerCase();
+      const pool = imageCompanions.map(name => ({ name, base: name.split(/[\\/]/).pop().toLowerCase() }));
+      const matches = pool.filter(item => {
+        const baseStem = item.base.replace(/\.[^.]+$/, "");
+        return baseStem === stem || baseStem.startsWith(`${stem}_`) || baseStem.startsWith(`${stem}-`);
+      });
+      const picked = matches[0] || (pool.length === 1 ? pool[0] : null);
+      if (picked) {
+        imgBuf = await resolveCompanion(picked.name);
+        if (imgBuf) {
+          pickedName = picked.name;
+          textureWarnings.push(`材质引用的 ${fileRef} 不存在，已改用 ${picked.name}`);
+        }
+      }
+    }
+    if (!imgBuf) {
+      textureWarnings.push(`材质引用的贴图 ${fileRef} 未找到`);
+      return null;
+    }
     const blob = new Blob([imgBuf]);
     const bmp = await createImageBitmap(blob);
-    const tex = new THREE.Texture(bmp);
+    // OBJ 的 v=0 在图片底部，而 ImageBitmap 直接上传不会翻转，这里先在 canvas 里翻转
+    const canvas = document.createElement("canvas");
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext("2d");
+    ctx.translate(0, bmp.height);
+    ctx.scale(1, -1);
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close?.();
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.flipY = false;
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
     tex.needsUpdate = true;
+    tex.userData.fileName = pickedName || fileRef;
     texCache.set(fileRef, tex);
     return tex;
   }
@@ -81,6 +115,7 @@ export async function parseObjWithMtl(buffer, resolveCompanion) {
           side: THREE.DoubleSide,
         });
         mat.userData.hasOriginalMaterial = true;
+        mat.userData.textureName = map ? map.userData.fileName : null;
         nextMats.push(mat);
       } else {
         nextMats.push(sm);
@@ -89,6 +124,7 @@ export async function parseObjWithMtl(buffer, resolveCompanion) {
     mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
     mesh.userData.hasOriginalMaterial = true;
   }
+  if (textureWarnings.length) group.userData.textureWarnings = [...new Set(textureWarnings)];
   return group;
 }
 

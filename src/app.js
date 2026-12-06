@@ -22,10 +22,16 @@ import {
   parseObjWithMtl,
   parseUrdfFile,
 } from "./formats_cad.js";
+import {
+  exportGltfJson,
+  exportObjZip,
+  exportPlyMesh,
+  exportStlBinary,
+} from "./exporters.js";
 
 const PALETTE = ["#0b8888", "#e59b39", "#4c809f", "#bd7559", "#7c6bb0",
   "#5d9c59", "#c05661", "#64748b", "#2f8f83", "#a3702d"];
-const COMPANION_EXTS = new Set([".mtl", ".png", ".jpg", ".jpeg", ".webp"]);
+const COMPANION_EXTS = new Set([".mtl", ".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
 const stlLoader = new STLLoader();
 const plyLoader = new PLYLoader();
 const gltfLoader = new GLTFLoader();
@@ -39,13 +45,14 @@ const statusLine = document.getElementById("status-line");
 const loadState = document.getElementById("load-state");
 const explodeSlider = document.getElementById("explode-slider");
 const explodeOutput = document.getElementById("explode-output");
-const explodeDistanceInput = document.getElementById("explode-distance");
-const explodeMaxInput = document.getElementById("explode-max");
 const explodeModeSelect = document.getElementById("explode-mode");
-const splitPartsButton = document.getElementById("split-parts");
+const partProps = document.getElementById("part-props");
+const toastEl = document.getElementById("toast");
 const moveToggle = document.getElementById("move-toggle");
 const materialModeSelect = document.getElementById("material-mode");
-const shConventionSelect = document.getElementById("sh-convention");
+const bgModeSelect = document.getElementById("bg-mode");
+const bgColorInput = document.getElementById("bg-color");
+const envRange = document.getElementById("env-intensity");
 const clipToggle = document.getElementById("clip-toggle");
 const clipControls = document.getElementById("clip-controls");
 const measureToggle = document.getElementById("measure-toggle");
@@ -61,7 +68,7 @@ const axisCanvas = document.getElementById("axis-gizmo");
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color("#eef2f3");
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", preserveDrawingBuffer: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance", preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.localClippingEnabled = false;
@@ -95,13 +102,34 @@ controls.addEventListener("change", () => { markDirty(); markInteracting(); });
 renderer.domElement.setAttribute("role", "img");
 renderer.domElement.setAttribute("aria-label", "三维模型视口：拖动旋转，滚轮缩放");
 viewport.appendChild(renderer.domElement);
-scene.add(new THREE.HemisphereLight("#ffffff", "#8fa6ad", 2.2));
+const hemi = new THREE.HemisphereLight("#ffffff", "#8fa6ad", 2.2);
+scene.add(hemi);
 const key = new THREE.DirectionalLight("#ffffff", 2.6);
 key.position.set(120, 160, 90);
 scene.add(key);
 const fill = new THREE.DirectionalLight("#dceaf5", 1.0);
 fill.position.set(-110, 40, -80);
 scene.add(fill);
+// 中性环境贴图：避免金属材质（metalness≈1 的 GLB）在无环境反射时渲染成纯黑
+const envCanvas = document.createElement("canvas");
+envCanvas.width = 64;
+envCanvas.height = 32;
+const envCtx = envCanvas.getContext("2d");
+const envGradient = envCtx.createLinearGradient(0, 0, 0, 32);
+envGradient.addColorStop(0, "#ffffff");
+envGradient.addColorStop(0.5, "#e2e9ec");
+envGradient.addColorStop(1, "#9db0b7");
+envCtx.fillStyle = envGradient;
+envCtx.fillRect(0, 0, 64, 32);
+const envSource = new THREE.CanvasTexture(envCanvas);
+envSource.mapping = THREE.EquirectangularReflectionMapping;
+envSource.colorSpace = THREE.SRGBColorSpace;
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromEquirectangular(envSource).texture;
+scene.environmentIntensity = 0.35;
+pmremGenerator.dispose();
+envSource.dispose();
+
 const grid = new THREE.GridHelper(200, 40, "#a9bcc2", "#d7e1e4");
 grid.material.transparent = true;
 grid.material.opacity = 0.5;
@@ -115,6 +143,9 @@ scene.add(measureGroup);
 const splatCompositor = new GlobalSplatCompositor(scene, renderer, markDirty);
 
 const parts = [];
+// 已载入的图片伴随文件（用于零件属性里手动指定贴图）
+const imageFiles = new Map();
+const textureCache = new Map();
 let selected = null;
 let moveMode = false;
 let measureMode = false;
@@ -122,6 +153,7 @@ let wireframeMode = false;
 let dragging = null;
 let colorIndex = 0;
 let exactExplodeMm = 0;
+let explodeMaxMm = 50;
 let assemblyCache = {
   box: new THREE.Box3(new THREE.Vector3(-25, -25, -25), new THREE.Vector3(25, 25, 25)),
   center: new THREE.Vector3(),
@@ -232,7 +264,7 @@ function applyMaterialModeToPart(part) {
   });
 }
 
-function registerPart(name, object3d) {
+function registerPart(name, object3d, source = name) {
   const meshes = [];
   object3d.updateWorldMatrix(true, true);
   object3d.traverse(node => {
@@ -263,6 +295,7 @@ function registerPart(name, object3d) {
   const part = {
     id: `part-${parts.length}`,
     name,
+    source,
     object: object3d,
     color,
     basePosition: object3d.position.clone(),
@@ -335,18 +368,17 @@ function formatDist(mm) {
 
 function syncDefaultExplodeMax() {
   const { span } = rebuildAssemblyCache();
-  const autoMax = Number(Math.max(0.05, span * 0.55).toPrecision(3));
-  explodeMaxInput.value = String(autoMax);
-  exactExplodeMm = (Number(explodeSlider.value) / 100) * autoMax;
+  explodeMaxMm = Math.max(0.05, span * 0.55);
+  exactExplodeMm = (Number(explodeSlider.value) / 100) * explodeMaxMm;
   syncExplodeReadout();
 }
 
 function syncExplodeReadout() {
-  const maxDist = Math.max(1e-4, Number(explodeMaxInput.value) || 50);
-  const pct = Math.min(100, Math.max(0, (exactExplodeMm / maxDist) * 100));
-  explodeSlider.value = String(pct);
+  const pct = explodeMaxMm > 1e-6
+    ? Math.min(100, Math.max(0, (exactExplodeMm / explodeMaxMm) * 100))
+    : 0;
+  explodeSlider.value = String(Number(pct.toFixed(1)));
   explodeOutput.textContent = `${Math.round(pct)}% · ${formatDist(exactExplodeMm)} mm`;
-  explodeDistanceInput.value = formatDist(exactExplodeMm);
 }
 
 function applyTransforms() {
@@ -420,7 +452,7 @@ function removePart(idOrName) {
   if (!parts.length) {
     colorIndex = 0;
     exactExplodeMm = 0;
-    explodeMaxInput.value = "50";
+    explodeMaxMm = 50;
     syncExplodeReadout();
     moveMode = false;
     moveToggle.setAttribute("aria-pressed", "false");
@@ -493,108 +525,423 @@ function applyUrdfJointValue(joint, value) {
   markDirty();
 }
 
+const collapsedSources = new Set();
+
+function shortPartName(part) {
+  const source = part.source || "";
+  if (source && part.name.startsWith(`${source} · `)) return part.name.slice(source.length + 3);
+  return part.name;
+}
+
+function childNodesOf(node) {
+  return node.children.filter(child => child.isMesh || child.children.length);
+}
+
+function nodeDisplayName(node, index) {
+  if (node.name) return node.name;
+  return node.isMesh ? `mesh ${index + 1}` : `节点 ${index + 1}`;
+}
+
+function appendChildRows(container, parent, depth, part) {
+  const children = childNodesOf(parent);
+  children.forEach((child, index) => {
+    const kids = childNodesOf(child);
+    // 折叠无信息量的容器节点：未命名的分组、与父级同名的包装层
+    const redundant = (!child.name && !child.isMesh) || (!!parent.name && child.name === parent.name);
+    if (redundant) {
+      if (kids.length) appendChildRows(container, child, depth, part);
+      return;
+    }
+    const row = document.createElement("div");
+    row.className = "tree-row node-level";
+    row.style.paddingLeft = `${18 + (depth + 1) * 13}px`;
+
+    const hasChildren = kids.length > 0;
+    const caret = document.createElement("button");
+    caret.type = "button";
+    caret.className = "tree-caret";
+    caret.textContent = child.userData.__collapsed ? "▸" : "▾";
+    caret.disabled = !hasChildren;
+    if (hasChildren) {
+      caret.addEventListener("click", () => {
+        child.userData.__collapsed = !child.userData.__collapsed;
+        refreshPartsList();
+      });
+    }
+
+    const icon = document.createElement("span");
+    icon.className = "tree-icon";
+    icon.textContent = child.isMesh ? "▦" : "▣";
+
+    const name = document.createElement("button");
+    name.type = "button";
+    name.className = "tree-name";
+    name.textContent = nodeDisplayName(child, index);
+    name.title = `${part.name} / ${nodeDisplayName(child, index)}`;
+    name.addEventListener("click", () => selectPart(part.id));
+
+    const vis = document.createElement("input");
+    vis.type = "checkbox";
+    vis.className = "tree-vis";
+    vis.checked = child.visible;
+    vis.title = "显示 / 隐藏该节点";
+    vis.addEventListener("change", () => {
+      child.visible = vis.checked;
+      if (part.isSplat) splatCompositor.markDirty();
+      markDirty();
+    });
+
+    row.append(caret, icon, name, vis);
+    container.appendChild(row);
+
+    if (hasChildren && !child.userData.__collapsed) {
+      appendChildRows(container, child, depth + 1, part);
+    }
+  });
+}
+
+function buildTreeRow(part) {
+  const row = document.createElement("div");
+  row.className = "tree-row";
+  row.dataset.part = part.id;
+  row.classList.toggle("selected", selected === part);
+
+  const nestedChildren = !part.isSplat && childNodesOf(part.object).length > 0;
+  const expanded = !!part.object.userData.__expanded;
+  const caret = document.createElement("button");
+  caret.type = "button";
+  caret.className = "tree-caret";
+  caret.textContent = nestedChildren && expanded ? "▾" : "▸";
+  caret.disabled = !nestedChildren;
+  if (nestedChildren) {
+    caret.setAttribute("aria-label", expanded ? "折叠子节点" : "展开子节点");
+    caret.addEventListener("click", () => {
+      part.object.userData.__expanded = !expanded;
+      refreshPartsList();
+    });
+  }
+
+  const icon = document.createElement("span");
+  icon.className = "tree-icon";
+  icon.textContent = part.isSplat ? "✦" : "▦";
+
+  const name = document.createElement("button");
+  name.type = "button";
+  name.className = "tree-name";
+  name.textContent = shortPartName(part);
+  name.title = part.isSplat
+    ? `${part.name} · ${part.splatCount.toLocaleString()} 高斯`
+    : `${part.name} · ${part.triangles.toLocaleString()} 三角面`;
+  name.addEventListener("click", () => selectPart(part.id));
+
+  const vis = document.createElement("input");
+  vis.type = "checkbox";
+  vis.className = "tree-vis";
+  vis.checked = part.object.visible;
+  vis.title = "显示 / 隐藏";
+  vis.setAttribute("aria-label", `显示 ${part.name}`);
+  vis.addEventListener("change", () => {
+    part.object.visible = vis.checked;
+    if (part.isSplat) splatCompositor.markDirty();
+    summarize();
+    markDirty();
+  });
+
+  row.append(caret, icon, name, vis);
+  return row;
+}
+
 function refreshPartsList() {
   partsList.textContent = "";
   if (!parts.length) {
     const empty = document.createElement("p");
     empty.className = "empty-hint";
-    empty.textContent = "尚未加载模型。点击“添加文件”、拖拽文件到视口，或在上方输入路径。";
+    empty.textContent = "尚未加载模型。点击“添加文件”或拖拽文件到视口。";
     partsList.appendChild(empty);
     return;
   }
+  const groups = new Map();
   for (const part of parts) {
-    const row = document.createElement("div");
-    row.className = "part-row";
-    row.dataset.part = part.id;
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.checked = part.object.visible;
-    check.setAttribute("aria-label", `显示 ${part.name}`);
-    check.addEventListener("change", () => {
-      part.object.visible = check.checked;
-      if (part.isSplat) splatCompositor.markDirty();
-      summarize();
-      markDirty();
-    });
-    const swatch = document.createElement("span");
-    swatch.className = "swatch";
-    swatch.style.background = part.isSplat
-      ? "linear-gradient(135deg, #0b8888, #f59e0b)"
-      : part.color;
-    swatch.setAttribute("aria-hidden", "true");
-    const label = document.createElement("button");
-    label.type = "button";
-    label.className = "part-name";
-    label.textContent = part.isSplat ? `${part.name} (3DGS SH${part.shDegree})` : part.name;
-    label.title = `选中 ${part.name}`;
-    label.addEventListener("click", () => selectPart(part.id));
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "part-delete";
-    delBtn.textContent = "×";
-    delBtn.title = `删除 ${part.name}`;
-    delBtn.setAttribute("aria-label", `删除 ${part.name}`);
-    delBtn.addEventListener("click", event => {
-      event.stopPropagation();
-      removePart(part.id);
-    });
-    row.append(check, swatch, label, delBtn);
-
-    const opacityWrap = document.createElement("div");
-    opacityWrap.className = "opacity-row";
-    const opacityLabel = document.createElement("span");
-    opacityLabel.className = "opacity-label";
-    opacityLabel.textContent = "透明度";
-    const opacityInput = document.createElement("input");
-    opacityInput.type = "range";
-    opacityInput.min = "0";
-    opacityInput.max = "100";
-    opacityInput.value = String(Math.round(part.opacity * 100));
-    opacityInput.setAttribute("aria-label", `${part.name} 透明度`);
-    const opacityValue = document.createElement("span");
-    opacityValue.className = "opacity-value";
-    opacityValue.textContent = `${Math.round(part.opacity * 100)}%`;
-    opacityInput.addEventListener("input", () => {
-      applyPartOpacity(part, Number(opacityInput.value) / 100);
-      opacityValue.textContent = `${opacityInput.value}%`;
-    });
-    opacityWrap.append(opacityLabel, opacityInput, opacityValue);
-    row.append(opacityWrap);
-
-    if (part.isSplat) {
-      const shRow = document.createElement("div");
-      shRow.className = "sh-row";
-      const shLabel = document.createElement("span");
-      shLabel.className = "sh-label";
-      shLabel.textContent = "SH 等级";
-      const shSelect = document.createElement("select");
-      shSelect.setAttribute("aria-label", `${part.name} SH等级`);
-      for (let d = 0; d <= part.maxShDegree; d++) {
-        const opt = document.createElement("option");
-        opt.value = String(d);
-        opt.textContent = d === 0 ? "SH0 (纯漫反射)" : `SH${d} (${(d + 1) * (d + 1)} 系数)`;
-        if (d === part.shDegree) opt.selected = true;
-        shSelect.appendChild(opt);
-      }
-      shSelect.disabled = part.maxShDegree === 0;
-      const shCap = document.createElement("span");
-      shCap.className = "sh-cap";
-      shCap.textContent = `最高 SH${part.maxShDegree}`;
-      const pipeBadge = document.createElement("div");
-      pipeBadge.className = "sh-pipeline-badge";
-      pipeBadge.textContent = part.renderStructure.summary;
-      shSelect.addEventListener("change", () => {
-        setPartShDegree(part.id, Number(shSelect.value));
-        pipeBadge.textContent = part.renderStructure.summary;
+    const source = part.source || part.name;
+    if (!groups.has(source)) groups.set(source, []);
+    groups.get(source).push(part);
+  }
+  const showHeaders = groups.size > 1 || [...groups.values()].some(list => list.length > 1);
+  for (const [source, list] of groups) {
+    if (showHeaders) {
+      const collapsed = collapsedSources.has(source);
+      const head = document.createElement("div");
+      head.className = "tree-group-row";
+      const caret = document.createElement("button");
+      caret.type = "button";
+      caret.className = "tree-caret";
+      caret.textContent = collapsed ? "▸" : "▾";
+      caret.setAttribute("aria-label", `${collapsed ? "展开" : "折叠"} ${source}`);
+      caret.addEventListener("click", () => {
+        if (collapsedSources.has(source)) collapsedSources.delete(source);
+        else collapsedSources.add(source);
+        refreshPartsList();
       });
-      shRow.append(shLabel, shSelect, shCap);
-      row.append(shRow, pipeBadge);
+      const nameEl = document.createElement("span");
+      nameEl.className = "tree-group-name";
+      nameEl.textContent = source;
+      nameEl.title = source;
+      const countEl = document.createElement("span");
+      countEl.className = "tree-group-count";
+      countEl.textContent = `${list.length}`;
+      head.append(caret, nameEl, countEl);
+      partsList.appendChild(head);
+      if (collapsed) continue;
     }
-
-    partsList.appendChild(row);
+    for (const part of list) {
+      const row = buildTreeRow(part);
+      if (showHeaders) row.classList.add("nested");
+      partsList.appendChild(row);
+      if (!part.isSplat && part.object.userData.__expanded) {
+        appendChildRows(partsList, part.object, 0, part);
+      }
+    }
   }
   summarize();
+}
+
+function refreshPartsTreeSelection() {
+  for (const row of partsList.querySelectorAll(".tree-row")) {
+    row.classList.toggle("selected", !!selected && row.dataset.part === selected.id);
+  }
+}
+
+function currentTextureName(part) {
+  let found = null;
+  part.object.traverse(node => {
+    if (found || !node.isMesh) return;
+    const mats = Array.isArray(node.material) ? node.material : [node.material];
+    for (const material of mats) {
+      if (material?.map) {
+        found = material.userData?.textureName || null;
+        break;
+      }
+    }
+  });
+  return found;
+}
+
+async function textureForImage(name) {
+  const key = String(name).toLowerCase();
+  if (textureCache.has(key)) return textureCache.get(key);
+  const file = imageFiles.get(key);
+  if (!file) return null;
+  const bmp = await createImageBitmap(new Blob([await file.arrayBuffer()]));
+  const canvas = document.createElement("canvas");
+  canvas.width = bmp.width;
+  canvas.height = bmp.height;
+  const ctx = canvas.getContext("2d");
+  ctx.translate(0, bmp.height);
+  ctx.scale(1, -1);
+  ctx.drawImage(bmp, 0, 0);
+  bmp.close?.();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.userData.fileName = name;
+  tex.needsUpdate = true;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+async function applyPartTexture(part, name) {
+  const tex = name ? await textureForImage(name) : null;
+  if (name && !tex) throw new Error(`未找到图片 ${name}`);
+  part.object.traverse(node => {
+    if (!node.isMesh) return;
+    const mats = Array.isArray(node.material) ? node.material : [node.material];
+    for (const material of mats) {
+      if (!material) continue;
+      material.map = tex;
+      material.color.set(tex ? 0xffffff : 0xcccccc);
+      material.userData.textureName = tex ? name : null;
+      material.needsUpdate = true;
+    }
+  });
+  markDirty();
+  selectPart(part.id);
+}
+
+function renderPartProps() {
+  if (!partProps) return;
+  partProps.textContent = "";
+  if (!selected) {
+    const empty = document.createElement("p");
+    empty.className = "empty-hint";
+    empty.textContent = "未选中零件：在视口点击或在左侧树中选择";
+    partProps.appendChild(empty);
+    return;
+  }
+  const part = selected;
+  const addRow = (label, node) => {
+    const row = document.createElement("div");
+    row.className = "prop-row";
+    const lab = document.createElement("span");
+    lab.className = "prop-label";
+    lab.textContent = label;
+    row.append(lab, node);
+    partProps.appendChild(row);
+    return row;
+  };
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "prop-value";
+  nameEl.textContent = part.name;
+  nameEl.title = part.name;
+  addRow("名称", nameEl);
+
+  const infoEl = document.createElement("span");
+  infoEl.className = "prop-value";
+  infoEl.textContent = part.isSplat
+    ? `3DGS · ${part.splatCount.toLocaleString()} 高斯 · SH${part.shDegree}`
+    : `网格 · ${part.triangles.toLocaleString()} 三角面`;
+  addRow("类型", infoEl);
+
+  const visBox = document.createElement("input");
+  visBox.type = "checkbox";
+  visBox.checked = part.object.visible;
+  visBox.setAttribute("aria-label", "显示零件");
+  visBox.addEventListener("change", () => {
+    part.object.visible = visBox.checked;
+    if (part.isSplat) splatCompositor.markDirty();
+    refreshPartsList();
+    markDirty();
+  });
+  addRow("可见", visBox);
+
+  const opacity = document.createElement("input");
+  opacity.type = "range";
+  opacity.min = "0";
+  opacity.max = "100";
+  opacity.value = String(Math.round(part.opacity * 100));
+  opacity.setAttribute("aria-label", "零件透明度");
+  const opacityValue = document.createElement("span");
+  opacityValue.className = "prop-unit";
+  opacityValue.textContent = `${Math.round(part.opacity * 100)}%`;
+  opacity.addEventListener("input", () => {
+    applyPartOpacity(part, Number(opacity.value) / 100);
+    opacityValue.textContent = `${opacity.value}%`;
+  });
+  addRow("透明度", opacity).appendChild(opacityValue);
+
+  if (!part.isSplat) {
+    const color = document.createElement("input");
+    color.type = "color";
+    color.value = part.color;
+    color.setAttribute("aria-label", "零件颜色");
+    color.addEventListener("input", () => {
+      part.color = color.value;
+      part.object.traverse(node => {
+        if (node.isMesh && node.userData.paletteMaterial) node.userData.paletteMaterial.color.set(color.value);
+      });
+      markDirty();
+    });
+    addRow("颜色", color);
+  }
+
+  if (!part.isSplat && imageFiles.size) {
+    const texSelect = document.createElement("select");
+    texSelect.className = "prop-select";
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = "（无贴图）";
+    texSelect.appendChild(none);
+    for (const name of imageFiles.keys()) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      texSelect.appendChild(opt);
+    }
+    const current = currentTextureName(part);
+    if (current && imageFiles.has(current.toLowerCase())) texSelect.value = current.toLowerCase();
+    texSelect.addEventListener("change", async () => {
+      try {
+        await applyPartTexture(part, texSelect.value);
+        toast(texSelect.value ? `已应用贴图 ${texSelect.value}` : "已移除贴图");
+      } catch (error) {
+        toast(`贴图应用失败：${error.message}`);
+      }
+    });
+    addRow("贴图", texSelect);
+
+    const activeName = currentTextureName(part);
+    if (activeName && imageFiles.has(activeName.toLowerCase())) {
+      const preview = document.createElement("canvas");
+      preview.width = 64;
+      preview.height = 64;
+      preview.className = "tex-preview";
+      preview.title = activeName;
+      const file = imageFiles.get(activeName.toLowerCase());
+      file.arrayBuffer()
+        .then(buf => createImageBitmap(new Blob([buf])))
+        .then(bmp => {
+          preview.getContext("2d").drawImage(bmp, 0, 0, 64, 64);
+          bmp.close?.();
+        })
+        .catch(() => {});
+      addRow("预览", preview);
+    }
+  }
+
+  for (const axis of ["x", "y", "z"]) {
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "0.5";
+    input.value = part.userOffset[axis].toFixed(2);
+    input.setAttribute("aria-label", `${axis.toUpperCase()} 偏移 (mm)`);
+    input.title = `${axis.toUpperCase()} 偏移 (mm)`;
+    input.addEventListener("change", () => {
+      pushUndoSnapshot(captureSnapshot());
+      part.userOffset[axis] = Number(input.value) || 0;
+      applyTransforms();
+    });
+    const row = addRow(`偏移 ${axis.toUpperCase()}`, input);
+    const unit = document.createElement("span");
+    unit.className = "prop-unit";
+    unit.textContent = "mm";
+    row.appendChild(unit);
+  }
+
+  if (part.isSplat && part.maxShDegree > 0) {
+    const shSelect = document.createElement("select");
+    shSelect.className = "prop-select";
+    for (let d = 0; d <= part.maxShDegree; d++) {
+      const opt = document.createElement("option");
+      opt.value = String(d);
+      opt.textContent = d === 0 ? "SH0 (纯漫反射)" : `SH${d}`;
+      if (d === part.shDegree) opt.selected = true;
+      shSelect.appendChild(opt);
+    }
+    shSelect.addEventListener("change", () => {
+      setPartShDegree(part.id, Number(shSelect.value));
+      renderPartProps();
+    });
+    addRow("SH 等级", shSelect);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "prop-actions";
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.textContent = "复位偏移";
+  resetBtn.addEventListener("click", () => {
+    pushUndoSnapshot(captureSnapshot());
+    part.userOffset.set(0, 0, 0);
+    applyTransforms();
+    renderPartProps();
+  });
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.textContent = "删除零件";
+  delBtn.addEventListener("click", () => removePart(part.id));
+  actions.append(resetBtn, delBtn);
+  partProps.appendChild(actions);
 }
 
 function setPartShDegree(idOrName, degree) {
@@ -635,8 +982,12 @@ function summarize() {
   if (statusDot) statusDot.classList.toggle("active", parts.length > 0);
   if (!parts.length) {
     setStatus("未加载模型");
+    const emptyPly = document.getElementById("export-ply");
+    if (emptyPly) emptyPly.disabled = true;
     return;
   }
+  const plyButton = document.getElementById("export-ply");
+  if (plyButton) plyButton.disabled = !parts.some(part => part.isSplat);
   const box = new THREE.Box3();
   for (const part of parts) if (part.object.visible) box.expandByObject(part.object);
   const size = box.isEmpty() ? new THREE.Vector3() : box.getSize(new THREE.Vector3());
@@ -664,33 +1015,17 @@ function selectPart(id) {
         const mats = Array.isArray(node.material) ? node.material : [node.material];
         for (const m of mats) {
           if (m?.emissive) {
-            m.emissive.set(isSel ? "#ff9500" : "#000000");
-            m.emissiveIntensity = isSel ? 0.65 : 0;
+            // 有贴图的材质不做自发光染色（否则整片发橙/发绿），选中态交给左侧树与属性面板
+            m.emissive.set(isSel && !m.map ? "#ff9500" : "#000000");
+            m.emissiveIntensity = isSel && !m.map ? 0.6 : 0;
           }
         }
       });
     }
   }
   if (splatSelectionChanged) splatCompositor.syncParts(parts, selected);
-  for (const row of partsList.querySelectorAll(".part-row")) {
-    row.classList.toggle("selected", selected?.id === row.dataset.part);
-  }
-  document.getElementById("selected-name").textContent = selected ? selected.name : "未选中零件";
-  const pipeInfo = document.getElementById("render-pipeline-info");
-  if (pipeInfo) {
-    if (selected?.isSplat && selected.renderStructure) {
-      pipeInfo.hidden = false;
-      pipeInfo.textContent = `渲染结构：${selected.renderStructure.summary}`;
-    } else if (selected) {
-      pipeInfo.hidden = false;
-      pipeInfo.textContent = `渲染结构：${materialModeSelect.value === "original" ? "原材质/PBR" : "零件色板"} (${Math.round(selected.triangles).toLocaleString()} 三角面)`;
-    } else {
-      pipeInfo.hidden = true;
-    }
-  }
-  for (const [idKey, axis] of [["offset-x", "x"], ["offset-y", "y"], ["offset-z", "z"]]) {
-    document.getElementById(idKey).value = selected ? selected.userOffset[axis].toFixed(2) : "0.00";
-  }
+  refreshPartsTreeSelection();
+  renderPartProps();
   moveToggle.disabled = !selected;
 }
 
@@ -700,7 +1035,7 @@ function clearAllParts() {
   colorIndex = 0;
   selected = null;
   exactExplodeMm = 0;
-  explodeMaxInput.value = "50";
+  explodeMaxMm = 50;
   syncExplodeReadout();
   rebuildAssemblyCache();
   splatCompositor.syncParts(parts, null);
@@ -890,7 +1225,7 @@ renderer.domElement.addEventListener("click", event => {
   selectPart(hit ? hit.partId : null);
 });
 loadState.addEventListener("click", () => {
-  if (loadState.textContent.includes("serve.py")) loadState.hidden = true;
+  loadState.hidden = true;
 });
 
 function setStandardView(viewKey) {
@@ -1018,7 +1353,7 @@ function suffixOf(name) {
   return i >= 0 ? name.slice(i).toLowerCase() : "";
 }
 
-async function parseBuffer(name, buffer, resolveCompanion) {
+async function parseBuffer(name, buffer, resolveCompanion, imageCompanions = []) {
   const suffix = suffixOf(name);
   if (suffix === ".ply") {
     const header = parsePlyHeader(buffer);
@@ -1042,7 +1377,7 @@ async function parseBuffer(name, buffer, resolveCompanion) {
     grp.add(new THREE.Mesh(g));
     return grp;
   }
-  if (suffix === ".obj") return parseObjWithMtl(buffer, resolveCompanion);
+  if (suffix === ".obj") return parseObjWithMtl(buffer, resolveCompanion, imageCompanions);
   if (suffix === ".3mf") return parse3mfFile(buffer);
   if (suffix === ".fbx") return parseFbxFile(buffer);
   if (suffix === ".urdf") return parseUrdfFile(buffer, resolveCompanion);
@@ -1050,7 +1385,38 @@ async function parseBuffer(name, buffer, resolveCompanion) {
     return parseCadOcctFile(name, buffer);
   }
   if (suffix === ".glb" || suffix === ".gltf") {
-    const gltf = await gltfLoader.parseAsync(buffer, "");
+    let loader = gltfLoader;
+    const blobUrls = [];
+    if (suffix === ".gltf" && resolveCompanion) {
+      // .gltf 的外部 .bin / 贴图：把同名伴随文件映射成 blob URL，交给 GLTFLoader 解析
+      try {
+        const json = JSON.parse(new TextDecoder().decode(buffer));
+        const refs = [...(json.buffers || []), ...(json.images || [])]
+          .map(item => item && item.uri)
+          .filter(uri => typeof uri === "string" && uri && !uri.startsWith("data:"));
+        const urlMap = new Map();
+        for (const ref of refs) {
+          const data = await resolveCompanion(ref);
+          if (!data) continue;
+          const url = URL.createObjectURL(new Blob([data]));
+          blobUrls.push(url);
+          urlMap.set(ref.toLowerCase(), url);
+          urlMap.set(ref.split("/").pop().toLowerCase(), url);
+        }
+        if (urlMap.size) {
+          const manager = new THREE.LoadingManager();
+          manager.setURLModifier(url => {
+            const lower = url.toLowerCase();
+            return urlMap.get(lower) || urlMap.get(lower.split("/").pop()) || url;
+          });
+          loader = new GLTFLoader(manager);
+        }
+      } catch (error) {
+        console.warn("gltf 外部资源映射失败，按内嵌资源解析", error);
+      }
+    }
+    const gltf = await loader.parseAsync(buffer, "");
+    if (blobUrls.length) setTimeout(() => blobUrls.forEach(url => URL.revokeObjectURL(url)), 10000);
     const group = new THREE.Group();
     gltf.scene.traverse(node => {
       if (node.isMesh) {
@@ -1083,11 +1449,14 @@ function objectsFromGroup(group, fallbackName) {
   return meshes.map((mesh, index) => [`${fallbackName} · ${mesh.name || index + 1}`, mesh]);
 }
 
-async function addSource(name, buffer, resolveCompanion = null) {
-  const group = await parseBuffer(name, buffer, resolveCompanion);
+async function addSource(name, buffer, resolveCompanion = null, imageCompanions = []) {
+  const group = await parseBuffer(name, buffer, resolveCompanion, imageCompanions);
+  if (group.userData?.textureWarnings?.length) {
+    toast(`贴图提示：${group.userData.textureWarnings[0]}`);
+  }
   let added = 0;
   for (const [partName, object] of objectsFromGroup(group, name)) {
-    if (registerPart(partName, object)) added += 1;
+    if (registerPart(partName, object, name)) added += 1;
   }
   if (!added) throw new Error(`${name} 中没有可用网格或高斯`);
   syncDefaultExplodeMax();
@@ -1098,136 +1467,88 @@ async function addSource(name, buffer, resolveCompanion = null) {
   return added;
 }
 
-function splitConnectedMeshes() {
-  const target = selected || (parts.length === 1 ? parts[0] : null);
-  if (!target) { setStatus("请先在零件列表中选中要拆分的网格"); return 0; }
-  if (target.isSplat) { setStatus(`${target.name} 为 3DGS 高斯场景，无需按三角面拆分`); return 0; }
-  const sourceMeshes = [];
-  target.object.traverse(node => { if (node.isMesh) sourceMeshes.push(node); });
-  if (sourceMeshes.length !== 1) { setStatus(`${target.name} 已包含多个子对象或不可拆分`); return 0; }
-  const mesh = sourceMeshes[0];
-  const savedPos = target.object.position.clone();
-  target.object.position.copy(target.basePosition).add(target.userOffset);
-  target.object.updateWorldMatrix(true, true);
-
-  const geom = mesh.geometry;
-  const posAttr = geom.attributes.position;
-  if (!posAttr) { target.object.position.copy(savedPos); return 0; }
-  const indexAttr = geom.index;
-  const triCount = indexAttr ? indexAttr.count / 3 : posAttr.count / 3;
-  if (triCount < 2) { target.object.position.copy(savedPos); return 0; }
-
-  const vMap = new Map();
-  const triVerts = new Int32Array(triCount * 3);
-  const tmpV = new THREE.Vector3();
-  const vertTris = [];
-  for (let t = 0; t < triCount; t++) {
-    for (let k = 0; k < 3; k++) {
-      const vi = indexAttr ? indexAttr.getX(t * 3 + k) : t * 3 + k;
-      tmpV.fromBufferAttribute(posAttr, vi).applyMatrix4(mesh.matrixWorld);
-      const key = `${Math.round(tmpV.x * 100)}_${Math.round(tmpV.y * 100)}_${Math.round(tmpV.z * 100)}`;
-      let wid = vMap.get(key);
-      if (wid === undefined) { wid = vertTris.length; vMap.set(key, wid); vertTris.push([]); }
-      triVerts[t * 3 + k] = wid;
-      vertTris[wid].push(t);
-    }
-  }
-  const visited = new Uint8Array(triCount);
-  const components = [];
-  const queue = new Int32Array(triCount);
-  for (let t = 0; t < triCount; t++) {
-    if (visited[t]) continue;
-    let qh = 0, qt = 0;
-    queue[qt++] = t;
-    visited[t] = 1;
-    const comp = [];
-    while (qh < qt) {
-      const cur = queue[qh++];
-      comp.push(cur);
-      for (let k = 0; k < 3; k++) {
-        const adj = vertTris[triVerts[cur * 3 + k]];
-        for (let a = 0; a < adj.length; a++) {
-          const nt = adj[a];
-          if (!visited[nt]) { visited[nt] = 1; queue[qt++] = nt; }
-        }
-      }
-    }
-    components.push(comp);
-  }
-  if (components.length <= 1) {
-    target.object.position.copy(savedPos);
-    setStatus(`${target.name} 为单一连通体，无需拆分`);
-    return 0;
-  }
-
-  const normAttr = geom.attributes.normal;
-  const targetIdx = parts.indexOf(target);
-  const baseName = target.name;
-  disposePartObject(target.object);
-  parts.splice(targetIdx, 1);
-
-  const vA = new THREE.Vector3();
-  const nMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
-  const nA = new THREE.Vector3();
-  components.forEach((comp, idx) => {
-    const outPos = new Float32Array(comp.length * 9);
-    const outNorm = normAttr ? new Float32Array(comp.length * 9) : null;
-    for (let c = 0; c < comp.length; c++) {
-      const tri = comp[c];
-      for (let k = 0; k < 3; k++) {
-        const vi = indexAttr ? indexAttr.getX(tri * 3 + k) : tri * 3 + k;
-        vA.fromBufferAttribute(posAttr, vi).applyMatrix4(mesh.matrixWorld);
-        const dst = (c * 3 + k) * 3;
-        outPos[dst] = vA.x; outPos[dst + 1] = vA.y; outPos[dst + 2] = vA.z;
-        if (outNorm) {
-          nA.fromBufferAttribute(normAttr, vi).applyMatrix3(nMat).normalize();
-          outNorm[dst] = nA.x; outNorm[dst + 1] = nA.y; outNorm[dst + 2] = nA.z;
-        }
-      }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(outPos, 3));
-    if (outNorm) g.setAttribute("normal", new THREE.BufferAttribute(outNorm, 3));
-    else g.computeVertexNormals();
-    registerPart(`${baseName} · 子件 ${idx + 1}`, new THREE.Mesh(g));
-  });
-  reindexParts();
-  syncDefaultExplodeMax();
-  refreshPartsList();
-  applyTransforms();
-  selectPart(parts[parts.length - 1]?.id ?? null);
-  setStatus(`已将 ${baseName} 拆分为 ${components.length} 个独立可爆炸子零件`);
-  return components.length;
-}
-
 async function loadFiles(files) {
   loadState.hidden = false;
   try {
     const fileList = [...files];
+    // 新模型直接替换旧模型，避免多份模型叠加
+    if (parts.length) clearAllParts();
+    imageFiles.clear();
+    textureCache.forEach(tex => tex.dispose?.());
+    textureCache.clear();
     const companionMap = new Map();
     for (const f of fileList) {
       companionMap.set(f.name.toLowerCase(), f);
       if (f.webkitRelativePath) companionMap.set(f.webkitRelativePath.toLowerCase(), f);
     }
     const resolveCompanion = async ref => {
-      const clean = ref.replace(/^package:\/\/[^/]+\//i, "").replace(/^\.\//, "").toLowerCase();
+      const clean = decodeURIComponent(String(ref))
+        .replace(/^package:\/\/[^/]+\//i, "")
+        .replace(/\\/g, "/")
+        .replace(/^(\.\/)+/, "")
+        .toLowerCase();
       const base = clean.split("/").pop();
       const match = companionMap.get(clean) || companionMap.get(base);
       return match ? await match.arrayBuffer() : null;
     };
+    const imageCompanions = fileList
+      .filter(f => [".png", ".jpg", ".jpeg", ".webp", ".bmp"].includes(suffixOf(f.name)))
+      .map(f => f.name);
+    for (const file of fileList) {
+      if (suffixOf(file.name) && [".png", ".jpg", ".jpeg", ".webp", ".bmp"].includes(suffixOf(file.name))) {
+        const key = file.name.toLowerCase();
+        if (!imageFiles.has(key)) imageFiles.set(key, file);
+      }
+    }
     const primaries = fileList.filter(f => !COMPANION_EXTS.has(suffixOf(f.name)));
     const targets = primaries.length ? primaries : fileList;
+    const missing = [];
+    for (const file of targets) {
+      const suffix = suffixOf(file.name);
+      if (suffix === ".obj") {
+        const head = await file.slice(0, 8192).text();
+        const mtlMatch = head.match(/^\s*mtllib\s+(.+)$/im);
+        if (!mtlMatch) {
+          missing.push(`${file.name} 未声明 mtllib`);
+        } else {
+          const mtlName = mtlMatch[1].trim().split(/\s+/)[0];
+          if (!companionMap.has(mtlName.toLowerCase()) && !companionMap.has(mtlName.toLowerCase().split("/").pop())) {
+            missing.push(`${file.name} 缺少 ${mtlName}（及其贴图）`);
+          }
+        }
+      } else if (suffix === ".gltf") {
+        try {
+          const json = JSON.parse(await file.text());
+          for (const ref of [...(json.buffers || []), ...(json.images || [])].map(item => item && item.uri).filter(Boolean)) {
+            if (ref.startsWith("data:")) continue;
+            const base = ref.toLowerCase().split("/").pop();
+            if (!companionMap.has(ref.toLowerCase()) && !companionMap.has(base)) missing.push(`${file.name} 缺少外部资源 ${ref}`);
+          }
+        } catch {
+          // 非法 JSON 交由解析阶段报错
+        }
+      }
+    }
     for (const file of targets) {
       loadState.textContent = `正在解析 ${file.name}…`;
-      await addSource(file.name, await file.arrayBuffer(), resolveCompanion);
+      await addSource(file.name, await file.arrayBuffer(), resolveCompanion, imageCompanions);
     }
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
     document.body.dataset.viewerReady = "true";
     loadState.hidden = true;
+    if (missing.length) {
+      toast(`贴图/材质可能缺失：${missing[0]}${missing.length > 1 ? ` 等 ${missing.length} 项` : ""}；可改用“打开文件夹”整包载入`);
+    }
   } catch (error) {
     console.error(error);
-    loadState.textContent = `加载失败：${error.message}`;
+    const message = `加载失败：${error.message || error}（点击关闭）`;
+    loadState.hidden = false;
+    loadState.textContent = message;
+    loadState.title = "点击关闭";
+    setTimeout(() => {
+      if (loadState.textContent === message) loadState.hidden = true;
+    }, 6000);
   }
 }
 
@@ -1353,20 +1674,24 @@ document.getElementById("file-input").addEventListener("change", event => {
 document.getElementById("open-button").addEventListener("click", () => {
   document.getElementById("file-input").click();
 });
-document.getElementById("path-form").addEventListener("submit", event => {
-  event.preventDefault();
-  loadPath(document.getElementById("path-input").value);
+document.getElementById("open-folder").addEventListener("click", () => {
+  document.getElementById("folder-input").click();
 });
-viewport.addEventListener("dragover", event => {
+document.getElementById("folder-input").addEventListener("change", event => {
+  loadFiles([...event.target.files]);
+  event.target.value = "";
+});
+// 拖放与加载提示：挂到 window，保证错误浮层/其它元素覆盖视口时仍能接收文件，
+// 同时阻止浏览器把拖入的文件当导航目标直接“保存”。
+window.addEventListener("dragover", event => {
+  if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes("Files")) return;
   event.preventDefault();
   viewerArea?.classList.add("drag-active");
 });
-viewport.addEventListener("dragleave", event => {
-  if (!event.relatedTarget || !viewerArea?.contains(event.relatedTarget)) {
-    viewerArea?.classList.remove("drag-active");
-  }
+window.addEventListener("dragleave", event => {
+  if (!event.relatedTarget) viewerArea?.classList.remove("drag-active");
 });
-viewport.addEventListener("drop", event => {
+window.addEventListener("drop", event => {
   event.preventDefault();
   viewerArea?.classList.remove("drag-active");
   if (event.dataTransfer?.files?.length) loadFiles([...event.dataTransfer.files]);
@@ -1378,25 +1703,7 @@ explodeSlider.addEventListener("change", () => {
   if (explodeSnapBeforeDrag) { pushUndoSnapshot(explodeSnapBeforeDrag); explodeSnapBeforeDrag = null; }
 });
 explodeSlider.addEventListener("input", () => {
-  const maxDist = Math.max(1e-4, Number(explodeMaxInput.value) || 50);
-  exactExplodeMm = (Number(explodeSlider.value) / 100) * maxDist;
-  syncExplodeReadout();
-  applyTransforms();
-});
-explodeDistanceInput.addEventListener("input", () => {
-  const dist = Math.max(0, Number(explodeDistanceInput.value) || 0);
-  let maxDist = Math.max(1e-4, Number(explodeMaxInput.value) || 50);
-  if (dist > maxDist) { maxDist = Number(dist.toPrecision(3)); explodeMaxInput.value = String(maxDist); }
-  exactExplodeMm = dist;
-  const pct = Math.min(100, Math.max(0, (exactExplodeMm / maxDist) * 100));
-  explodeSlider.value = String(pct);
-  explodeOutput.textContent = `${Math.round(pct)}% · ${formatDist(exactExplodeMm)} mm`;
-  applyTransforms();
-});
-explodeMaxInput.addEventListener("change", () => {
-  const maxDist = Math.max(1e-3, Number(explodeMaxInput.value) || 50);
-  explodeMaxInput.value = String(maxDist);
-  exactExplodeMm = (Number(explodeSlider.value) / 100) * maxDist;
+  exactExplodeMm = (Number(explodeSlider.value) / 100) * explodeMaxMm;
   syncExplodeReadout();
   applyTransforms();
 });
@@ -1404,7 +1711,6 @@ explodeModeSelect.addEventListener("change", () => {
   pushUndoSnapshot(captureSnapshot());
   applyTransforms();
 });
-splitPartsButton.addEventListener("click", splitConnectedMeshes);
 moveToggle.addEventListener("click", () => {
   moveMode = !moveMode;
   if (moveMode && measureMode) measureToggle.click();
@@ -1412,14 +1718,6 @@ moveToggle.addEventListener("click", () => {
   controls.enabled = !moveMode || !dragging;
   renderer.domElement.style.cursor = moveMode ? "move" : "";
 });
-for (const [idKey, axis] of [["offset-x", "x"], ["offset-y", "y"], ["offset-z", "z"]]) {
-  document.getElementById(idKey).addEventListener("change", event => {
-    if (!selected) return;
-    pushUndoSnapshot(captureSnapshot());
-    selected.userOffset[axis] = Number(event.target.value) || 0;
-    applyTransforms();
-  });
-}
 document.getElementById("reset-part").addEventListener("click", () => {
   if (!selected) return;
   pushUndoSnapshot(captureSnapshot());
@@ -1442,13 +1740,36 @@ document.getElementById("clear-model").addEventListener("click", clearAllParts);
 undoBtn.addEventListener("click", undo);
 redoBtn.addEventListener("click", redo);
 
+// ---------------- 背景与环境光 ----------------
+
+const LIGHT_BASE = { hemi: 2.2, key: 2.6, fill: 1.0 };
+
+function applyBackground() {
+  const mode = bgModeSelect.value;
+  const custom = mode === "custom";
+  bgColorInput.parentElement.hidden = !custom;
+  scene.background = mode === "gradient" ? null : new THREE.Color(custom ? bgColorInput.value : mode);
+  markDirty();
+}
+
+function applyEnvIntensity() {
+  const k = Math.max(0, Number(envRange.value) || 0) / 100;
+  hemi.intensity = LIGHT_BASE.hemi * k;
+  key.intensity = LIGHT_BASE.key * k;
+  fill.intensity = LIGHT_BASE.fill * k;
+  scene.environmentIntensity = 0.35 * k;
+  markDirty();
+}
+
+bgModeSelect.addEventListener("change", applyBackground);
+bgColorInput.addEventListener("input", applyBackground);
+envRange.addEventListener("input", applyEnvIntensity);
+applyBackground();
+applyEnvIntensity();
+
 materialModeSelect.addEventListener("change", () => {
   for (const p of parts) applyMaterialModeToPart(p);
   selectPart(selected?.id ?? null);
-  markDirty();
-});
-shConventionSelect.addEventListener("change", () => {
-  splatCompositor.shConvention = Number(shConventionSelect.value) | 0;
   markDirty();
 });
 clipToggle.addEventListener("click", () => {
@@ -1463,22 +1784,122 @@ for (const id of ["clip-xmin", "clip-xmax", "clip-ymin", "clip-ymax", "clip-zmin
 measureToggle.addEventListener("click", () => {
   measureMode = !measureMode;
   if (measureMode && moveMode) moveToggle.click();
+  if (!measureMode) clearMeasurements();
   measureToggle.setAttribute("aria-pressed", String(measureMode));
   renderer.domElement.style.cursor = measureMode ? "crosshair" : "";
 });
-document.getElementById("measure-clear").addEventListener("click", clearMeasurements);
-document.getElementById("export-glb").addEventListener("click", () => {
+let toastTimer = 0;
+function toast(text) {
+  if (!toastEl) return;
+  toastEl.textContent = text;
+  toastEl.hidden = false;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove("show");
+    toastEl.hidden = true;
+  }, 2600);
+}
+
+function sceneBaseName() {
+  const source = (parts[0] && parts[0].source) || "scene";
+  return source.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_") || "scene";
+}
+
+async function saveBytes(bytes, extension, mime, description, baseName = sceneBaseName()) {
+  const filename = `${baseName}.${extension}`;
+  if (typeof window.showSaveFilePicker === "function") {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description, accept: { [mime]: [`.${extension}`] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(new Blob([bytes], { type: mime }));
+      await writable.close();
+      toast(`已保存 ${handle.name}`);
+      return true;
+    } catch (error) {
+      if (error && error.name === "AbortError") return false;
+    }
+  }
+  downloadBlob(bytes, filename, mime);
+  toast(`已导出 ${filename}`);
+  return true;
+}
+
+document.getElementById("export-glb").addEventListener("click", async () => {
+  if (!parts.some(part => !part.isSplat)) { toast("当前没有可导出的网格模型（3DGS 请用 PLY）"); return; }
   try {
-    const bytes = exportMeshPartsToGlb(parts);
-    downloadBlob(bytes, "scene-export.glb", "model/gltf-binary");
-  } catch (err) { setStatus(`导出失败：${err.message}`); }
+    await saveBytes(exportMeshPartsToGlb(parts), "glb", "model/gltf-binary", "GLB 场景");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
 });
-document.getElementById("export-ply").addEventListener("click", () => {
+document.getElementById("export-gltf").addEventListener("click", async () => {
+  try {
+    await saveBytes(exportGltfJson(parts), "gltf", "model/gltf+json", "glTF 单文件");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+});
+document.getElementById("export-obj").addEventListener("click", async () => {
+  try {
+    await saveBytes(exportObjZip(parts), "zip", "application/zip", "OBJ + MTL 压缩包");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+});
+document.getElementById("export-stl").addEventListener("click", async () => {
+  try {
+    await saveBytes(exportStlBinary(parts), "stl", "model/stl", "STL 模型");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+});
+document.getElementById("export-mesh-ply").addEventListener("click", async () => {
+  try {
+    await saveBytes(exportPlyMesh(parts), "ply", "application/octet-stream", "网格 PLY");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+});
+document.getElementById("export-ply").addEventListener("click", async () => {
   const splatPart = (selected && selected.isSplat ? selected : null) || parts.find(p => p.isSplat);
-  if (!splatPart) { setStatus("当前没有可导出的 3DGS 模型"); return; }
-  const bytes = encodeGaussianPly(splatPart);
-  downloadBlob(bytes, `${splatPart.name.replace(/\.[^.]+$/, "")}_sh${splatPart.shDegree}.ply`);
+  if (!splatPart) { toast("当前场景没有 3DGS 模型，无法导出 PLY"); return; }
+  try {
+    const bytes = encodeGaussianPly(splatPart);
+    const base = splatPart.name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_");
+    await saveBytes(bytes, "ply", "application/octet-stream", "3DGS PLY", `${base}_sh${splatPart.shDegree}`);
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
 });
+
+// ---------------- 功能栏下拉菜单 ----------------
+
+const menus = [...document.querySelectorAll(".menu")];
+for (const menu of menus) {
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    for (const other of menus) if (other !== menu) other.open = false;
+  });
+}
+document.addEventListener("pointerdown", event => {
+  if (event.target.closest(".menu")) return;
+  for (const menu of menus) menu.open = false;
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") for (const menu of menus) menu.open = false;
+});
+for (const panel of document.querySelectorAll(".menu-panel")) {
+  panel.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button || button.hasAttribute("aria-pressed")) return;
+    const menu = panel.closest(".menu");
+    if (menu) menu.open = false;
+  });
+}
 
 projToggle.addEventListener("click", () => toggleProjection());
 wireframeToggle.addEventListener("click", () => {
@@ -1613,20 +2034,15 @@ window.viewerDebug = {
   explode: () => Number(explodeSlider.value),
   explodeDistanceMm: () => exactExplodeMm,
   explodeTo: value => {
-    const maxDist = Math.max(1e-4, Number(explodeMaxInput.value) || 50);
-    exactExplodeMm = (Number(value) / 100) * maxDist;
+    exactExplodeMm = (Number(value) / 100) * explodeMaxMm;
+    explodeSlider.value = String(value);
     syncExplodeReadout();
     applyTransforms();
-  },
-  setExplodeDistanceMm: mm => {
-    explodeDistanceInput.value = String(mm);
-    explodeDistanceInput.dispatchEvent(new Event("input"));
   },
   setExplodeMode: mode => {
     explodeModeSelect.value = mode;
     applyTransforms();
   },
-  splitConnected: splitConnectedMeshes,
   removePart,
   clearAll: clearAllParts,
   setPartOpacity: (name, value) => {
@@ -1657,10 +2073,6 @@ window.viewerDebug = {
   setMaterialMode: mode => {
     materialModeSelect.value = mode;
     materialModeSelect.dispatchEvent(new Event("change"));
-  },
-  setShConvention: conv => {
-    shConventionSelect.value = String(conv);
-    shConventionSelect.dispatchEvent(new Event("change"));
   },
   setClipActive: active => {
     clipToggle.setAttribute("aria-pressed", String(!!active));
@@ -1705,16 +2117,11 @@ window.viewerDebug = {
 };
 if (window.lucide) window.lucide.createIcons();
 
-const modelParam = new URLSearchParams(location.search).get("model");
-if (modelParam) {
-  loadPath(modelParam);
-} else {
-  const tauriInvoke = getTauriInvoke();
-  if (tauriInvoke) {
-    tauriInvoke("get_launch_files").then(async files => {
-      if (Array.isArray(files) && files.length) {
-        for (const f of files) await loadPath(f);
-      }
-    }).catch(() => {});
-  }
+const tauriInvoke = getTauriInvoke();
+if (tauriInvoke) {
+  tauriInvoke("get_launch_files").then(async files => {
+    if (Array.isArray(files) && files.length) {
+      for (const f of files) await loadPath(f);
+    }
+  }).catch(() => {});
 }

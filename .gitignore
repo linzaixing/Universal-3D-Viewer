@@ -35,3 +35,6 @@ tmp/
 temp/
 dist/
 src-tauri/target/
+
+# ===== 本地构建产物 =====
+Universal-Model-Viewer-windows-x64-*.exe

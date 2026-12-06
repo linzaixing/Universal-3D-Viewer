@@ -46,7 +46,7 @@
       height: 100dvh;
       min-height: 540px;
       display: grid;
-      grid-template-rows: 54px minmax(0, 1fr) 32px;
+      grid-template-rows: 54px auto minmax(0, 1fr) 32px;
       background: var(--bg);
     }
 
@@ -102,6 +102,17 @@
     }
     .open-button svg { width: 15px; height: 15px; }
     .open-button:active:not(:disabled) { transform: scale(0.97); }
+    .open-button.ghost {
+      background: var(--surface);
+      border-color: var(--line-strong);
+      color: var(--ink-secondary);
+      box-shadow: none;
+    }
+    .open-button.ghost:hover:not(:disabled) {
+      background: var(--teal-soft);
+      border-color: var(--teal);
+      color: var(--teal-hover);
+    }
     @media (hover: hover) and (pointer: fine) {
       .open-button:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); box-shadow: 0 3px 10px rgba(30, 58, 95, 0.22); }
     }
@@ -147,6 +158,285 @@
       .path-form button:hover:not(:disabled) { border-color: var(--teal); color: var(--teal); background: var(--teal-soft); }
     }
 
+    /* Function Bar */
+    .funcbar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px 10px;
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+      z-index: 3;
+    }
+    .func-group { display: flex; align-items: center; gap: 5px; position: relative; }
+    .func-group + .func-group { padding-left: 10px; border-left: 1px solid var(--line); }
+    .func-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .func-mini { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+    .funcbar input[type="number"] {
+      width: 56px;
+      height: 26px;
+      padding: 0 5px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      color: var(--ink);
+      font-size: 11px;
+    }
+    .funcbar input[type="range"] { width: 96px; accent-color: var(--teal); }
+    .funcbar select {
+      height: 26px;
+      padding: 0 5px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 11px;
+    }
+    .funcbar button {
+      height: 26px;
+      padding: 0 8px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      color: var(--ink-secondary);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 120ms var(--ease-out);
+    }
+    .funcbar button:active:not(:disabled) { transform: scale(0.97); }
+    @media (hover: hover) and (pointer: fine) {
+      .funcbar button:hover:not(:disabled) { border-color: var(--teal); color: var(--teal); background: var(--teal-soft); }
+    }
+    .funcbar .icon-button { width: 26px; height: 26px; padding: 0; background: var(--surface-subtle); border-color: var(--line-strong); }
+    .funcbar .toggle-button { height: 26px; padding: 0 8px; font-size: 11px; }
+    .funcbar .slider-row output { min-width: 68px; font-size: 10.5px; }
+    .funcbar .view-strip {
+      position: static;
+      inset: auto;
+      padding: 0;
+      gap: 4px;
+      background: transparent;
+      border: 0;
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+    .funcbar .view-strip button { height: 26px; border: 1px solid var(--line-strong); background: var(--surface-subtle); padding: 0 7px; font-size: 11px; }
+    .funcbar #clip-controls {
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 0;
+      z-index: 6;
+      width: 320px;
+      margin-top: 0;
+      background: var(--surface);
+      box-shadow: var(--shadow-float);
+    }
+    .funcbar #measure-output {
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 0;
+      z-index: 6;
+      width: 268px;
+      margin-top: 0;
+      background: var(--surface);
+      box-shadow: var(--shadow-float);
+    }
+
+    /* 模型结构树 */
+    .tree { display: flex; flex-direction: column; gap: 1px; }
+    .tree-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 6px;
+      border-radius: 6px;
+      color: var(--ink-secondary);
+      font-size: 12px;
+    }
+    .tree-row:hover { background: #eef5f6; }
+    .tree-row.selected { background: var(--teal-soft); color: var(--teal-hover); box-shadow: inset 2px 0 0 var(--teal); }
+    .tree-row.nested { padding-left: 18px; }
+    .tree-row.node-level { font-size: 11.5px; color: var(--muted); }
+    .tree-row.node-level:hover { color: var(--ink-secondary); }
+    .tree-group-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: #f1f5f9;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .tree-caret {
+      width: 16px;
+      height: 16px;
+      flex: none;
+      display: grid;
+      place-items: center;
+      border: 0;
+      background: none;
+      color: var(--muted);
+      font-size: 9px;
+      padding: 0;
+      cursor: pointer;
+    }
+    .tree-caret[disabled] { opacity: 0; pointer-events: none; }
+    .tree-icon { width: 14px; flex: none; text-align: center; font-size: 11px; color: var(--teal); }
+    .tree-name {
+      flex: 1;
+      min-width: 0;
+      text-align: left;
+      border: 0;
+      background: none;
+      padding: 0;
+      font-size: 12px;
+      color: inherit;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .tree-vis { width: 13px; height: 13px; margin: 0; flex: none; accent-color: var(--teal); cursor: pointer; }
+    .tree-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tree-group-count { font-size: 10px; font-weight: 500; color: var(--muted); flex: none; }
+
+    /* 零件属性 */
+    .prop-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 11.5px; }
+    .prop-label { width: 52px; flex: none; color: var(--muted); }
+    .prop-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+    .prop-row input[type="number"] {
+      width: 62px; height: 26px; padding: 0 6px;
+      border: 1px solid var(--line-strong); border-radius: 6px;
+      background: var(--surface-subtle); font-size: 11.5px; color: var(--ink);
+    }
+    .prop-row input[type="range"] { flex: 1; min-width: 0; accent-color: var(--teal); }
+    .prop-row select {
+      flex: 1;
+      min-width: 0;
+      height: 26px;
+      padding: 0 6px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 11.5px;
+    }
+    .prop-row input[type="color"] {
+      width: 34px; height: 26px; padding: 0 2px;
+      border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-subtle);
+    }
+    .prop-unit { font-size: 10px; color: var(--muted); }
+    .tex-preview {
+      width: 64px;
+      height: 64px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: #fff;
+      image-rendering: auto;
+    }
+    .prop-actions { display: flex; gap: 6px; margin-top: 4px; }
+    .prop-actions button {
+      flex: 1; height: 28px;
+      border: 1px solid var(--line-strong); border-radius: 6px;
+      background: var(--surface-subtle); color: var(--ink-secondary);
+      font-size: 11.5px; font-weight: 600;
+    }
+    .prop-actions button:hover { border-color: var(--teal); color: var(--teal); background: var(--teal-soft); }
+    .func-color { display: inline-flex; }
+    .funcbar input[type="color"] { width: 30px; height: 26px; padding: 0 2px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-subtle); }
+
+    /* 功能栏下拉菜单 */
+    .menu { position: relative; }
+    .menu > summary {
+      list-style: none;
+      cursor: pointer;
+      height: 26px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      color: var(--ink-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      user-select: none;
+    }
+    .menu > summary::-webkit-details-marker { display: none; }
+    .menu > summary::after { content: "▾"; font-size: 9px; color: var(--muted); }
+    .menu[open] > summary { border-color: var(--teal); color: var(--teal); background: var(--teal-soft); }
+    .menu-panel {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      z-index: 8;
+      min-width: 150px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      box-shadow: var(--shadow-float);
+    }
+    .menu-panel-wide { min-width: 236px; }
+    .funcbar > .menu:last-child .menu-panel { left: auto; right: 0; }
+    .menu-panel button {
+      height: 28px;
+      padding: 0 9px;
+      text-align: left;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .menu-panel button:hover { background: var(--teal-soft); color: var(--teal-hover); }
+    .menu-panel button[disabled] { opacity: 0.45; }
+    .menu-panel kbd { float: right; margin-left: 12px; font-size: 9.5px; color: var(--muted); }
+    .menu-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-secondary); }
+    .menu-row > span { width: 46px; flex: none; color: var(--muted); }
+    .menu-row select { flex: 1; height: 26px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); font-size: 11.5px; }
+    .menu-row input[type="range"] { flex: 1; accent-color: var(--teal); }
+    .menu-buttons { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px; }
+    .menu-buttons button { border-color: var(--line-strong); background: var(--surface-subtle); }
+    .menu-buttons button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal-soft); color: var(--teal-hover); }
+
+    /* 顶部提示与轻提示 */
+    .topbar-note { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 48px;
+      transform: translateX(-50%) translateY(8px);
+      padding: 9px 16px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.9);
+      color: #fff;
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 20;
+      transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
     /* Main Workspace */
     .workspace { display: grid; grid-template-columns: 296px minmax(0, 1fr); min-height: 0; }
 
@@ -161,6 +451,11 @@
     }
     .sidebar::-webkit-scrollbar { width: 6px; }
     .sidebar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+    /* 左侧固定为“模型结构”：结构区自适应撑满并可独立滚动，其余区块靠底 */
+    .sidebar { display: flex; flex-direction: column; overflow: hidden; }
+    .sidebar > .side-section:first-child { flex: 1 1 auto; min-height: 120px; overflow-y: auto; }
+    .sidebar > .side-section:not(:first-child) { flex: none; }
+    #props-section { max-height: 46%; overflow-y: auto; }
 
     .side-section {
       padding: 14px 14px;
@@ -637,9 +932,12 @@
       .app { height: auto; min-height: 100dvh; display: flex; flex-direction: column; }
       .topbar { flex-wrap: wrap; padding: 10px 12px; gap: 8px; height: auto; min-height: 54px; }
       .path-form { max-width: none; order: 3; flex-basis: 100%; }
+      .funcbar { max-height: 40dvh; overflow-y: auto; padding: 8px 12px; gap: 6px 10px; }
+      .func-group + .func-group { padding-left: 0; border-left: 0; }
       .workspace { display: flex; flex-direction: column-reverse; }
       .viewer-area { height: min(62dvh, 560px); min-height: 360px; flex: none; }
       .sidebar { border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
+      .sidebar > .side-section:first-child { overflow: visible; }
       .viewport-hint { max-width: calc(100% - 24px); }
       .footer { min-height: 36px; padding: 6px 12px; }
     }
@@ -660,112 +958,114 @@
         </span>
       </div>
       <button id="open-button" class="open-button" type="button" title="选择本地文件添加到当前场景"><i data-lucide="folder-open" aria-hidden="true"></i>添加文件</button>
+      <button id="open-folder" class="open-button ghost" type="button" title="选择整个文件夹，自动带上 OBJ 的 MTL 与贴图"><i data-lucide="folder" aria-hidden="true"></i>打开文件夹</button>
+      <input id="folder-input" type="file" webkitdirectory multiple hidden>
       <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf,.splat,.spz,.ksplat,.sog,.3mf,.fbx,.urdf,.step,.stp,.igs,.iges,.brep,.mtl,.png,.jpg,.jpeg,.webp" multiple hidden>
-      <form id="path-form" class="path-form">
-        <input id="path-input" type="text" placeholder="输入本地路径或 URL（桌面版/serve.py 支持绝对路径）" aria-label="模型路径或 URL">
-        <button type="submit">加载</button>
-      </form>
+      <span class="topbar-note">拖拽文件到视口亦可加载 · 数据不出本机</span>
     </header>
+    <div class="funcbar" role="toolbar" aria-label="功能栏">
+      <div class="func-group">
+        <span class="func-label">爆炸</span>
+        <input id="explode-slider" type="range" min="0" max="100" step="1" value="0" aria-label="爆炸比例">
+        <output id="explode-output" for="explode-slider">0%</output>
+        <select id="explode-mode" aria-label="展开方向">
+          <option value="radial-prop" selected>质心比例径向</option>
+          <option value="radial-uniform">质心等距径向</option>
+          <option value="x">沿 X 轴</option>
+          <option value="y">沿 Y 轴</option>
+          <option value="z">沿 Z 轴</option>
+        </select>
+        <button id="move-toggle" class="toggle-button" type="button" aria-pressed="false" disabled title="在视口中拖动选中零件"><i data-lucide="move-3d" aria-hidden="true"></i>移动</button>
+      </div>
+      <details class="menu">
+        <summary>编辑</summary>
+        <div class="menu-panel">
+          <button id="undo-btn" type="button" disabled>撤销 <kbd>Ctrl+Z</kbd></button>
+          <button id="redo-btn" type="button" disabled>重做 <kbd>Ctrl+Y</kbd></button>
+          <button id="reset-part" type="button">复位偏移</button>
+          <button id="reset-all" type="button">全部复位</button>
+          <button id="delete-part" type="button">删除零件</button>
+          <button id="clear-model" type="button">清空全部</button>
+        </div>
+      </details>
+      <details class="menu">
+        <summary>显示</summary>
+        <div class="menu-panel menu-panel-wide">
+          <label class="menu-row"><span>材质</span>
+            <select id="material-mode">
+              <option value="original" selected>原材质 / 贴图</option>
+              <option value="palette">零件色板着色</option>
+            </select>
+          </label>
+          <label class="menu-row"><span>背景</span>
+            <select id="bg-mode">
+              <option value="gradient" selected>渐变</option>
+              <option value="#ffffff">白</option>
+              <option value="#c8c8c8">浅灰</option>
+              <option value="#646464">深灰</option>
+              <option value="#000000">黑</option>
+              <option value="custom">自定义</option>
+            </select>
+          </label>
+          <label class="menu-row" id="bg-color-row" hidden><span>颜色</span><input id="bg-color" type="color" value="#eef2f3" aria-label="自定义背景颜色"></label>
+          <label class="menu-row"><span>环境光</span><input id="env-intensity" type="range" min="20" max="200" value="100" aria-label="环境光强度"></label>
+          <div class="menu-row menu-buttons">
+            <button id="proj-toggle" type="button" title="切换透视 / 正交投影 (P)" aria-pressed="false">透视</button>
+            <button id="wireframe-toggle" type="button" title="线框模式 (W)" aria-pressed="false">线框</button>
+            <button id="grid-toggle" type="button" title="显示或隐藏参考网格 (G)" aria-pressed="true">网格</button>
+            <button id="fit-view" type="button" title="适配视口 (F)">适配</button>
+            <button id="toggle-help" type="button" title="显示或隐藏操作说明 (?)" aria-pressed="true">说明</button>
+          </div>
+        </div>
+      </details>
+      <div class="func-group">
+        <button id="measure-toggle" class="toggle-button" type="button" title="两点测距 / 三点测角 (D)" aria-pressed="false"><i data-lucide="ruler" aria-hidden="true"></i>测距</button>
+        <div id="measure-output" class="sh-pipeline-badge" hidden></div>
+      </div>
+      <div class="func-group">
+        <button id="clip-toggle" class="toggle-button" type="button" aria-pressed="false">剖切</button>
+        <div id="clip-controls" class="clip-grid" hidden>
+          <div class="clip-row"><span>X</span><input id="clip-xmin" type="range" min="0" max="100" value="0" aria-label="X 最小剖切"><input id="clip-xmax" type="range" min="0" max="100" value="100" aria-label="X 最大剖切"></div>
+          <div class="clip-row"><span>Y</span><input id="clip-ymin" type="range" min="0" max="100" value="0" aria-label="Y 最小剖切"><input id="clip-ymax" type="range" min="0" max="100" value="100" aria-label="Y 最大剖切"></div>
+          <div class="clip-row"><span>Z</span><input id="clip-zmin" type="range" min="0" max="100" value="0" aria-label="Z 最小剖切"><input id="clip-zmax" type="range" min="0" max="100" value="100" aria-label="Z 最大剖切"></div>
+        </div>
+      </div>
+      <details class="menu">
+        <summary>视角</summary>
+        <div class="menu-panel" id="view-strip" role="group" aria-label="标准视角">
+          <button type="button" data-view="iso">等轴 <kbd>0</kbd></button>
+          <button type="button" data-view="front">前视 <kbd>1</kbd></button>
+          <button type="button" data-view="back">后视 <kbd>2</kbd></button>
+          <button type="button" data-view="left">左视 <kbd>3</kbd></button>
+          <button type="button" data-view="right">右视 <kbd>4</kbd></button>
+          <button type="button" data-view="top">顶视 <kbd>5</kbd></button>
+        </div>
+      </details>
+      <details class="menu">
+        <summary>导出</summary>
+        <div class="menu-panel">
+          <button id="export-glb" type="button">GLB（场景）</button>
+          <button id="export-gltf" type="button">glTF（单文件）</button>
+          <button id="export-obj" type="button">OBJ + MTL（ZIP）</button>
+          <button id="export-stl" type="button">STL（合并）</button>
+          <button id="export-mesh-ply" type="button">PLY（网格）</button>
+          <button id="export-ply" type="button">PLY（3DGS）</button>
+        </div>
+      </details>
+    </div>
     <main class="workspace">
-      <aside class="sidebar" aria-label="模型控制">
-        <section class="side-section">
-          <h2 class="section-label"><i data-lucide="layers" aria-hidden="true"></i>零件列表</h2>
-          <div id="parts-list"><p class="empty-hint">尚未加载模型。点击“添加文件”、拖拽文件到视口，或在上方输入路径。</p></div>
+      <aside class="sidebar" aria-label="模型结构">
+        <section class="side-section" id="tree-section">
+          <h2 class="section-label"><i data-lucide="layers" aria-hidden="true"></i>模型结构</h2>
+          <div id="parts-list" class="tree"><p class="empty-hint">尚未加载模型。点击“添加文件”或拖拽文件到视口。</p></div>
         </section>
-        <section class="side-section">
-          <h2 class="section-label"><i data-lucide="expand" aria-hidden="true"></i>装配爆炸与移动</h2>
-          <div class="slider-row">
-            <input id="explode-slider" type="range" min="0" max="100" step="0.5" value="0" aria-label="爆炸距离滑动条">
-            <output id="explode-output" for="explode-slider">0% · 0.0 mm</output>
-          </div>
-          <div class="explode-meta">
-            <div>
-              <label for="explode-distance">爆炸距离 (mm)</label>
-              <input id="explode-distance" type="number" min="0" step="any" value="0">
-            </div>
-            <div>
-              <label for="explode-max">最大距离 (mm)</label>
-              <input id="explode-max" type="number" min="0.001" step="any" value="50">
-            </div>
-            <div style="grid-column: 1 / -1;">
-              <label for="explode-mode">展开方向</label>
-              <select id="explode-mode">
-                <option value="radial-prop" selected>质心比例径向（推荐）</option>
-                <option value="radial-uniform">质心等距径向</option>
-                <option value="x">沿 X 轴展开</option>
-                <option value="y">沿 Y 轴展开</option>
-                <option value="z">沿 Z 轴展开</option>
-              </select>
-            </div>
-          </div>
-          <div class="action-row">
-            <button id="split-parts" type="button" title="将单个网格内的多个不相连几何体拆分为独立零件">拆分连通零件</button>
-          </div>
-          <div class="move-row">
-            <span>拖动移动零件</span>
-            <button id="move-toggle" class="toggle-button" type="button" aria-pressed="false" disabled><i data-lucide="move-3d" aria-hidden="true"></i>移动模式</button>
-          </div>
-          <div class="offset-grid">
-            <div><label for="offset-x">X 偏移 mm</label><input id="offset-x" type="number" step="0.5" value="0"></div>
-            <div><label for="offset-y">Y 偏移 mm</label><input id="offset-y" type="number" step="0.5" value="0"></div>
-            <div><label for="offset-z">Z 偏移 mm</label><input id="offset-z" type="number" step="0.5" value="0"></div>
-          </div>
-          <div class="action-row">
-            <button id="undo-btn" type="button" title="撤销 (Ctrl+Z)" disabled>撤销</button>
-            <button id="redo-btn" type="button" title="重做 (Ctrl+Y)" disabled>重做</button>
-          </div>
-          <div class="action-row">
-            <button id="reset-part" type="button">复位选中</button>
-            <button id="delete-part" type="button">删除选中</button>
-            <button id="reset-all" type="button">全部复位</button>
-            <button id="clear-model" type="button">清空全部</button>
-          </div>
+        <section class="side-section" id="props-section">
+          <h2 class="section-label"><i data-lucide="info" aria-hidden="true"></i>零件属性</h2>
+          <div id="part-props"><p class="empty-hint">未选中零件：在视口点击或在左侧树中选择</p></div>
         </section>
         <section class="side-section" id="urdf-section" hidden>
           <h2 class="section-label"><i data-lucide="git-branch" aria-hidden="true"></i>URDF 关节控制</h2>
           <div id="urdf-joints-list"></div>
-        </section>
-        <section class="side-section">
-          <h2 class="section-label"><i data-lucide="sliders" aria-hidden="true"></i>材质、剖切与导出</h2>
-          <div class="explode-meta" style="margin-top:0;">
-            <div>
-              <label for="material-mode">网格材质</label>
-              <select id="material-mode">
-                <option value="original" selected>保留原材质 / 贴图</option>
-                <option value="palette">零件色板着色</option>
-              </select>
-            </div>
-            <div>
-              <label for="sh-convention">3DGS SH 轴序</label>
-              <select id="sh-convention">
-                <option value="1" selected>标准 3DGS (COLMAP)</option>
-                <option value="0">e3nn (PanSplat)</option>
-              </select>
-            </div>
-          </div>
-          <div class="move-row">
-            <span>XYZ 剖面切割</span>
-            <button id="clip-toggle" class="toggle-button" type="button" aria-pressed="false">启用剖切</button>
-          </div>
-          <div id="clip-controls" class="clip-grid" hidden>
-            <div class="clip-row"><span>X</span><input id="clip-xmin" type="range" min="0" max="100" value="0" aria-label="X 最小剖切"><input id="clip-xmax" type="range" min="0" max="100" value="100" aria-label="X 最大剖切"></div>
-            <div class="clip-row"><span>Y</span><input id="clip-ymin" type="range" min="0" max="100" value="0" aria-label="Y 最小剖切"><input id="clip-ymax" type="range" min="0" max="100" value="100" aria-label="Y 最大剖切"></div>
-            <div class="clip-row"><span>Z</span><input id="clip-zmin" type="range" min="0" max="100" value="0" aria-label="Z 最小剖切"><input id="clip-zmax" type="range" min="0" max="100" value="100" aria-label="Z 最大剖切"></div>
-          </div>
-          <div class="move-row">
-            <span>两点测距 / 测角</span>
-            <button id="measure-clear" class="toggle-button" type="button">清除标尺</button>
-          </div>
-          <div id="measure-output" class="sh-pipeline-badge" hidden></div>
-          <div class="action-row">
-            <button id="export-glb" type="button">导出 GLB</button>
-            <button id="export-ply" type="button">导出 3DGS PLY</button>
-          </div>
-        </section>
-        <section class="side-section">
-          <h2 class="section-label"><i data-lucide="info" aria-hidden="true"></i>当前选中</h2>
-          <p class="empty-hint" id="selected-name">未选中零件</p>
-          <div id="render-pipeline-info" class="sh-pipeline-badge" hidden></div>
         </section>
       </aside>
       <section class="viewer-area" id="viewer-area" aria-label="三维视口">
@@ -784,22 +1084,6 @@
             <span>.SOG / .SPZ / .SPLAT</span>
           </div>
         </div>
-        <div class="view-strip" id="view-strip" role="group" aria-label="标准视角">
-          <button type="button" data-view="iso" title="等轴测 (0)">等轴</button>
-          <button type="button" data-view="front" title="前视图 (1)">前</button>
-          <button type="button" data-view="back" title="后视图 (2)">后</button>
-          <button type="button" data-view="left" title="左视图 (3)">左</button>
-          <button type="button" data-view="right" title="右视图 (4)">右</button>
-          <button type="button" data-view="top" title="顶视图 (5)">顶</button>
-        </div>
-        <div class="toolbar">
-          <button id="proj-toggle" class="icon-button" type="button" title="切换透视 / 正交投影 (P)" aria-label="切换正交投影" aria-pressed="false">透</button>
-          <button id="wireframe-toggle" class="icon-button" type="button" title="线框模式 (W)" aria-label="线框模式" aria-pressed="false"><i data-lucide="grid-3x3"></i></button>
-          <button id="grid-toggle" class="icon-button" type="button" title="显示或隐藏参考网格 (G)" aria-label="参考网格" aria-pressed="true"><i data-lucide="hash"></i></button>
-          <button id="measure-toggle" class="icon-button" type="button" title="两点测距 / 三点测角 (D)" aria-label="测距工具" aria-pressed="false"><i data-lucide="ruler"></i></button>
-          <button id="toggle-help" class="icon-button" type="button" title="显示或隐藏操作说明 (?)" aria-label="操作说明" aria-pressed="true"><i data-lucide="circle-help"></i></button>
-          <button id="fit-view" class="icon-button" type="button" title="适配视口 (F)" aria-label="适配视口"><i data-lucide="scan"></i></button>
-        </div>
         <canvas id="axis-gizmo" width="156" height="156" title="点击切换到等轴视角"></canvas>
         <div id="viewport-hint" class="viewport-hint" role="note" aria-label="操作说明">
           左键旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>P</kbd> 正交 · <kbd>1-5</kbd> 视角 · <kbd>D</kbd> 测距 · <kbd>M</kbd> 移动 · <kbd>Ctrl+Z</kbd> 撤销
@@ -809,8 +1093,9 @@
     </main>
     <footer class="footer">
       <span class="status-wrap"><span id="status-dot" class="status-dot" aria-hidden="true"></span><span id="status-line">未加载模型</span></span>
-      <span>v1.1.0 · 本地工具 · 不上传文件</span>
+      <span>v1.3.0 · 本地工具 · 不上传文件</span>
     </footer>
+    <div id="toast" class="toast" hidden></div>
   </div>
   <script type="module">
   </script>

@@ -282,10 +282,10 @@ class UniversalViewerTests(unittest.TestCase):
             self.assertFalse(errors, errors)
             browser.close()
 
-    def test_single_multibody_stl_splits_and_explodes(self):
-        v8_stl = ROOT / "models" / "v8_assembly_34deg.stl"
-        if not v8_stl.is_file():
-            self.skipTest("v8_assembly_34deg.stl missing")
+    def test_tree_and_part_properties(self):
+        glb = ROOT / "models" / "v8_assembly_parts.glb"
+        if not glb.is_file():
+            self.skipTest("v8_assembly_parts.glb missing")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
                 headless=True,
@@ -293,18 +293,133 @@ class UniversalViewerTests(unittest.TestCase):
             )
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             page.goto(self.standalone.resolve().as_uri())
-            page.set_input_files("#file-input", [str(v8_stl)])
-            page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
-            page.locator("#split-parts").click()
+            page.set_input_files("#file-input", [str(glb)])
             page.wait_for_function("window.viewerDebug.partCount() > 1", timeout=20000)
-            count = page.evaluate("window.viewerDebug.partCount()")
-            self.assertGreater(count, 1)
-            names = page.evaluate("window.viewerDebug.partNames()")
-            c0_before = page.evaluate("window.viewerDebug.partCenter(window.viewerDebug.partNames()[0])")
+            self.assertEqual(
+                page.locator(".tree-row").count(),
+                page.evaluate("window.viewerDebug.partCount()"),
+            )
+            page.locator(".tree-row .tree-name").first.click()
+            labels = page.evaluate(
+                "[...document.querySelectorAll('#part-props .prop-label')].map(e => e.textContent)"
+            )
+            for label in ("名称", "可见", "透明度", "偏移 X"):
+                self.assertIn(label, labels)
+            self.assertEqual(page.locator(".tree-row.selected").count(), 1)
             page.locator("#explode-slider").fill("100")
-            c0_after = page.evaluate("window.viewerDebug.partCenter(window.viewerDebug.partNames()[0])")
-            self.assertGreater(distance(c0_before, c0_after), 5.0)
+            self.assertGreater(page.evaluate("window.viewerDebug.explodeDistanceMm()"), 0.0)
             browser.close()
+
+    def test_drop_recovers_after_unsupported_format(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                headless=True,
+                args=["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader"],
+            )
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.goto(self.standalone.resolve().as_uri())
+            page.evaluate("""(() => {
+              const dt = new DataTransfer();
+              dt.items.add(new File(["bad"], "bad.xyz"));
+              window.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+            })()""")
+            page.wait_for_function(
+                "document.getElementById('load-state').textContent.includes('加载失败')",
+                timeout=10000,
+            )
+            page.evaluate("""(() => {
+              const obj = "v 0 0 0\\nv 10 0 0\\nv 0 10 0\\nf 1 2 3\\n";
+              const dt = new DataTransfer();
+              dt.items.add(new File([obj], "tri.obj"));
+              window.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+            })()""")
+            page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
+            self.assertTrue(page.evaluate("document.getElementById('load-state').hidden"))
+            browser.close()
+
+    def _scene_archive_removed(self):
+        self.skipTest("场景存档功能已移除")
+        glb = ROOT / "models" / "v8_assembly_parts.glb"
+        if not glb.is_file():
+            self.skipTest("v8_assembly_parts.glb missing")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scene_path = Path(tmpdir) / "view.json"
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(
+                    headless=True,
+                    args=["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader"],
+                )
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.goto(self.standalone.resolve().as_uri())
+                page.set_input_files("#file-input", [str(glb)])
+                page.wait_for_function("window.viewerDebug.partCount() > 1", timeout=20000)
+                names = page.evaluate("window.viewerDebug.partNames()")
+                scene = {
+                    "format": "openpano-scene-v1",
+                    "files": ["v8_assembly_parts.glb"],
+                    "view": {"explode": 60, "background": "#000000", "env": 120},
+                    "parts": [{"name": names[0], "visible": False, "opacity": 1, "offset": [0, 0, 0]}],
+                }
+                scene_path.write_text(json.dumps(scene), encoding="utf-8")
+                page.set_input_files("#scene-input", [str(scene_path)])
+                page.wait_for_function(
+                    "document.getElementById('explode-slider').value === '60'",
+                    timeout=10000,
+                )
+                self.assertEqual(page.evaluate("document.getElementById('bg-mode').value"), "#000000")
+                self.assertFalse(page.evaluate("window.viewerDebug.partVisible(" + json.dumps(names[0]) + ")"))
+                browser.close()
+    def test_obj_texture_fallback_when_mtl_name_mismatch(self):
+        def write_bmp(path, size=16):
+            row = size * 3
+            pad = (4 - row % 4) % 4
+            data = bytearray()
+            for _ in range(size):
+                for _ in range(size):
+                    data += bytes((30, 30, 220))
+                data += b"\x00" * pad
+            header = struct.pack("<2sIHHI", b"BM", 54 + len(data), 0, 0, 54)
+            info = struct.pack("<IiiHHIIiiII", 40, size, size, 1, 24, 0, len(data), 2835, 2835, 0, 0)
+            path.write_bytes(header + info + bytes(data))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            obj = td / "t.obj"
+            mtl = td / "t.mtl"
+            tex = td / "t_tex.bmp"
+            obj.write_text(
+                "mtllib t.mtl\nusemtl defaultMat\nv 0 0 0\nv 10 0 0\nv 0 10 0\n"
+                "vt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n",
+                encoding="utf-8",
+            )
+            mtl.write_text("newmtl defaultMat\nmap_Kd t.bmp\n", encoding="utf-8")
+            write_bmp(tex)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(
+                    headless=True,
+                    args=["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader"],
+                )
+                page = browser.new_page(viewport={"width": 900, "height": 700})
+                page.goto(self.standalone.resolve().as_uri())
+                page.set_input_files("#file-input", [str(obj), str(mtl), str(tex)])
+                page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
+                page.wait_for_function(
+                    "document.getElementById('toast').textContent.includes('已改用')",
+                    timeout=10000,
+                )
+                stats = page.evaluate("""(() => {
+                  const c = document.querySelector('#viewport canvas');
+                  const gl = c.getContext('webgl2') || c.getContext('webgl');
+                  const data = new Uint8Array(c.width * c.height * 4);
+                  gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, data);
+                  let reddish = 0;
+                  for (let i = 0; i < data.length; i += 4) {
+                    if (data[i] > 150 && data[i + 1] < 90 && data[i + 2] < 90) reddish++;
+                  }
+                  return reddish;
+                })()""")
+                self.assertGreater(stats, 100)
+                browser.close()
 
     def test_gaussian_ply_sh4_detection_and_render(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -475,8 +590,7 @@ class UniversalViewerTests(unittest.TestCase):
                 for fn in ("a.splat", "b.spz", "c.ksplat", "d.sog"):
                     self.assertTrue(page.evaluate(f"window.viewerDebug.isGaussianPart({json.dumps(fn)})"))
 
-                # Toggle SH convention & Orthographic projection on 3DGS
-                page.evaluate("window.viewerDebug.setShConvention(1)")
+                # Toggle Orthographic projection on 3DGS
                 page.keyboard.press("p")
                 self.assertTrue(page.evaluate("window.viewerDebug.isOrtho()"))
                 page.wait_for_timeout(150)

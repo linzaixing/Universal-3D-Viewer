@@ -689,7 +689,6 @@ function buildSplatVertexShader(degree) {
     shBlock = `
 uniform highp sampler2D uShData;
 uniform int uShWidth;
-uniform int uShConvention; // 0 = e3nn (PanSplat), 1 = standard 3DGS (-y, z, -x)
 uniform vec3 uCamPosWorld;
 float readSh(int base, int idx) {
   int t = base + (idx >> 2);
@@ -698,7 +697,7 @@ float readSh(int base, int idx) {
   return m == 0 ? v.x : (m == 1 ? v.y : (m == 2 ? v.z : v.w));
 }
 vec3 evalSh(int splatIdx, vec3 dirRaw) {
-  vec3 dir = uShConvention == 1 ? vec3(-dirRaw.y, dirRaw.z, -dirRaw.x) : dirRaw;
+  vec3 dir = vec3(-dirRaw.y, dirRaw.z, -dirRaw.x);
   int base = splatIdx * ${texelsPerSplat};
   float x = dir.x, y = dir.y, z = dir.z;
   ${degree >= 2 ? "float xx = x * x, yy = y * y, zz = z * z;" : ""}
@@ -908,7 +907,6 @@ export class GlobalSplatCompositor {
     this.renderer = renderer;
     this.onNeedRender = onNeedRender;
     this.entries = []; // { part, parsed, object }
-    this.shConvention = 1; // 0=e3nn(PanSplat), 1=standard 3DGS (default)
     this.clipActive = false;
     this.clipMin = new THREE.Vector3(-1e6, -1e6, -1e6);
     this.clipMax = new THREE.Vector3(1e6, 1e6, 1e6);
@@ -1152,7 +1150,6 @@ export class GlobalSplatCompositor {
       if (maxDeg > 0) {
         uniforms.uShData = { value: this.shTex };
         uniforms.uShWidth = { value: shW };
-        uniforms.uShConvention = { value: this.shConvention };
         uniforms.uCamPosWorld = { value: new THREE.Vector3() };
       }
       this.mat = new THREE.RawShaderMaterial({
@@ -1177,7 +1174,6 @@ export class GlobalSplatCompositor {
       if (this.mat.uniforms.uShData) {
         this.mat.uniforms.uShData.value = this.shTex;
         this.mat.uniforms.uShWidth.value = shW;
-        this.mat.uniforms.uShConvention.value = this.shConvention;
       }
     }
 
@@ -1266,7 +1262,6 @@ export class GlobalSplatCompositor {
     this.mat.uniforms.uClipMax.value.copy(this.clipMax);
     if (this.mat.uniforms.uCamPosWorld) {
       this.mat.uniforms.uCamPosWorld.value.copy(cam.position);
-      this.mat.uniforms.uShConvention.value = this.shConvention;
     }
   }
 }
