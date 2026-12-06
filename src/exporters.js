@@ -9,7 +9,9 @@ function collectMeshes(parts) {
     if (part.isSplat || !part.object.visible) continue;
     part.object.updateWorldMatrix(true, true);
     part.object.traverse(node => {
-      if (node.isMesh && node.geometry?.attributes?.position) meshes.push({ node, part });
+      if (!node.isMesh || !node.geometry?.attributes?.position) return;
+      if (part.isPointCloud && !node.userData.isPointCloudMesh) return;
+      meshes.push({ node, part });
     });
   }
   if (!meshes.length) throw new Error("没有可导出的可见三角网格");
@@ -62,8 +64,8 @@ function triangleIndices(positions, indices) {
 
 export function exportObjZip(parts) {
   const meshes = collectMeshes(parts);
-  const obj = ["# Universal Model Viewer OBJ export", "mtllib model.mtl"];
-  const mtl = ["# Universal Model Viewer material library"];
+  const obj = ["# Universal 3D Viewer OBJ export", "mtllib model.mtl"];
+  const mtl = ["# Universal 3D Viewer material library"];
   let vertexOffset = 1;
   meshes.forEach(({ node }, meshIndex) => {
     const data = meshData(node);
@@ -101,7 +103,7 @@ export function exportStlBinary(parts) {
   if (!triangles) throw new Error("没有可导出的三角面");
   const buffer = new ArrayBuffer(84 + triangles * 50);
   const view = new DataView(buffer);
-  const header = new TextEncoder().encode("Universal Model Viewer STL export");
+  const header = new TextEncoder().encode("Universal 3D Viewer STL export");
   new Uint8Array(buffer, 0, 80).set(header.subarray(0, 80));
   view.setUint32(80, triangles, true);
   let offset = 84;
@@ -153,7 +155,7 @@ export function exportPlyMesh(parts) {
   const header = [
     "ply",
     "format binary_little_endian 1.0",
-    "comment Universal Model Viewer PLY export",
+    "comment Universal 3D Viewer PLY export",
     `element vertex ${vertexTotal}`,
     "property float x", "property float y", "property float z",
     "property uchar red", "property uchar green", "property uchar blue",
@@ -271,7 +273,7 @@ export function exportGltfJson(parts) {
     cursor += chunk.length;
   }
   const json = {
-    asset: { version: "2.0", generator: "Universal Model Viewer" },
+    asset: { version: "2.0", generator: "Universal 3D Viewer" },
     scene: 0,
     scenes: [{ nodes: nodes.map((_, index) => index) }],
     nodes,
@@ -282,4 +284,102 @@ export function exportGltfJson(parts) {
     buffers: [{ byteLength: total, uri: `data:application/octet-stream;base64,${toBase64(buffer)}` }],
   };
   return new TextEncoder().encode(JSON.stringify(json));
+}
+
+// ---------------- 点云导出 ----------------
+
+const clamp01 = value => Math.max(0, Math.min(1, value));
+
+function collectPoints(parts) {
+  const points = [];
+  const v = new THREE.Vector3();
+  for (const part of parts) {
+    if (part.isSplat || !part.object.visible) continue;
+    part.object.updateWorldMatrix(true, true);
+    part.object.traverse(node => {
+      const isPointNode = node.isPoints && !node.userData.isPointCloud;
+      const isMeshNode = node.isMesh && !node.userData.isPointCloudMesh;
+      if ((!isMeshNode && !isPointNode) || !node.geometry?.attributes?.position) return;
+      const pos = node.geometry.attributes.position;
+      const colorAttr = node.geometry.attributes.color;
+      const base = materialColor(node);
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(node.matrixWorld);
+        const r = colorAttr ? colorAttr.getX(i) : base[0];
+        const g = colorAttr ? colorAttr.getY(i) : base[1];
+        const b = colorAttr ? colorAttr.getZ(i) : base[2];
+        points.push([v.x, v.y, v.z, r, g, b]);
+      }
+    });
+  }
+  if (!points.length) throw new Error("没有可导出的可见网格顶点");
+  return points;
+}
+
+export function exportXyz(parts) {
+  const points = collectPoints(parts);
+  const lines = ["# x y z r g b", "# exported by Universal 3D Viewer"];
+  for (const [x, y, z, r, g, b] of points) {
+    lines.push(
+      `${x.toFixed(6)} ${y.toFixed(6)} ${z.toFixed(6)} `
+      + `${Math.round(clamp01(r) * 255)} ${Math.round(clamp01(g) * 255)} ${Math.round(clamp01(b) * 255)}`,
+    );
+  }
+  return new TextEncoder().encode(lines.join("\n"));
+}
+
+export function exportPcdAscii(parts) {
+  const points = collectPoints(parts);
+  const header = [
+    "# .PCD v0.7 - Point Cloud Data file format",
+    "VERSION 0.7",
+    "FIELDS x y z rgb",
+    "SIZE 4 4 4 4",
+    "TYPE F F F F",
+    "COUNT 1 1 1 1",
+    `WIDTH ${points.length}`,
+    "HEIGHT 1",
+    "VIEWPOINT 0 0 0 1 0 0 0",
+    `POINTS ${points.length}`,
+    "DATA ascii",
+  ];
+  const lines = header.slice();
+  const bits = new Uint32Array(1);
+  const asFloat = new Float32Array(bits.buffer);
+  for (const [x, y, z, r, g, b] of points) {
+    bits[0] = (Math.round(clamp01(r) * 255) << 16) | (Math.round(clamp01(g) * 255) << 8) | Math.round(clamp01(b) * 255);
+    lines.push(`${x.toFixed(6)} ${y.toFixed(6)} ${z.toFixed(6)} ${asFloat[0]}`);
+  }
+  return new TextEncoder().encode(`${lines.join("\n")}\n`);
+}
+
+export function exportPlyPointCloud(parts) {
+  const points = collectPoints(parts);
+  const header = [
+    "ply",
+    "format binary_little_endian 1.0",
+    "comment Universal 3D Viewer point cloud",
+    `element vertex ${points.length}`,
+    "property float x", "property float y", "property float z",
+    "property uchar red", "property uchar green", "property uchar blue",
+    "end_header",
+    "",
+  ].join("\n");
+  const headerBytes = new TextEncoder().encode(header);
+  const stride = 15;
+  const buffer = new ArrayBuffer(headerBytes.length + points.length * stride);
+  const bytes = new Uint8Array(buffer);
+  bytes.set(headerBytes, 0);
+  const view = new DataView(buffer);
+  let offset = headerBytes.length;
+  for (const [x, y, z, r, g, b] of points) {
+    view.setFloat32(offset, x, true);
+    view.setFloat32(offset + 4, y, true);
+    view.setFloat32(offset + 8, z, true);
+    bytes[offset + 12] = Math.round(clamp01(r) * 255);
+    bytes[offset + 13] = Math.round(clamp01(g) * 255);
+    bytes[offset + 14] = Math.round(clamp01(b) * 255);
+    offset += stride;
+  }
+  return bytes;
 }

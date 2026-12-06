@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Universal Model Viewer · 通用三维模型查看器</title>
+  <title>Universal 3D Viewer · 通用三维模型查看器</title>
   <style>
     :root {
       color-scheme: light;
@@ -417,6 +417,15 @@
     .menu-buttons { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px; }
     .menu-buttons button { border-color: var(--line-strong); background: var(--surface-subtle); }
     .menu-buttons button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal-soft); color: var(--teal-hover); }
+    .menu-group-label {
+      padding: 3px 9px 1px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .menu-group-label:not(:first-child) { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 6px; }
 
     /* 顶部提示与轻提示 */
     .topbar-note { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
@@ -953,14 +962,14 @@
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"><i data-lucide="box"></i></span>
         <span class="brand-text">
-          <strong>通用模型查看器</strong>
+          <strong>通用 3D 查看器</strong>
           <small>CAD · 3DGS · URDF · 本地离线引擎</small>
         </span>
       </div>
       <button id="open-button" class="open-button" type="button" title="选择本地文件添加到当前场景"><i data-lucide="folder-open" aria-hidden="true"></i>添加文件</button>
       <button id="open-folder" class="open-button ghost" type="button" title="选择整个文件夹，自动带上 OBJ 的 MTL 与贴图"><i data-lucide="folder" aria-hidden="true"></i>打开文件夹</button>
       <input id="folder-input" type="file" webkitdirectory multiple hidden>
-      <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf,.splat,.spz,.ksplat,.sog,.3mf,.fbx,.urdf,.step,.stp,.igs,.iges,.brep,.mtl,.png,.jpg,.jpeg,.webp" multiple hidden>
+      <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf,.splat,.spz,.ksplat,.sog,.3mf,.fbx,.urdf,.step,.stp,.igs,.iges,.brep,.xyz,.pcd,.las,.pts,.asc,.mtl,.png,.jpg,.jpeg,.webp" multiple hidden>
       <span class="topbar-note">拖拽文件到视口亦可加载 · 数据不出本机</span>
     </header>
     <div class="funcbar" role="toolbar" aria-label="功能栏">
@@ -1009,9 +1018,15 @@
           </label>
           <label class="menu-row" id="bg-color-row" hidden><span>颜色</span><input id="bg-color" type="color" value="#eef2f3" aria-label="自定义背景颜色"></label>
           <label class="menu-row"><span>环境光</span><input id="env-intensity" type="range" min="20" max="200" value="100" aria-label="环境光强度"></label>
+          <label class="menu-row"><span>显示</span>
+            <select id="display-mode" aria-label="显示模式" title="显示模式 (W)">
+              <option value="solid" selected>实体</option>
+              <option value="wireframe">线框</option>
+              <option value="points">点云</option>
+            </select>
+          </label>
           <div class="menu-row menu-buttons">
             <button id="proj-toggle" type="button" title="切换透视 / 正交投影 (P)" aria-pressed="false">透视</button>
-            <button id="wireframe-toggle" type="button" title="线框模式 (W)" aria-pressed="false">线框</button>
             <button id="grid-toggle" type="button" title="显示或隐藏参考网格 (G)" aria-pressed="true">网格</button>
             <button id="fit-view" type="button" title="适配视口 (F)">适配</button>
             <button id="toggle-help" type="button" title="显示或隐藏操作说明 (?)" aria-pressed="true">说明</button>
@@ -1043,12 +1058,18 @@
       </details>
       <details class="menu">
         <summary>导出</summary>
-        <div class="menu-panel">
+        <div class="menu-panel menu-panel-wide">
+          <span class="menu-group-label">网格</span>
           <button id="export-glb" type="button">GLB（场景）</button>
           <button id="export-gltf" type="button">glTF（单文件）</button>
           <button id="export-obj" type="button">OBJ + MTL（ZIP）</button>
           <button id="export-stl" type="button">STL（合并）</button>
           <button id="export-mesh-ply" type="button">PLY（网格）</button>
+          <span class="menu-group-label">点云</span>
+          <button id="export-xyz" type="button">XYZ（点云）</button>
+          <button id="export-pcd" type="button">PCD（点云）</button>
+          <button id="export-pc-ply" type="button">PLY（点云）</button>
+          <span class="menu-group-label">3DGS</span>
           <button id="export-ply" type="button">PLY（3DGS）</button>
         </div>
       </details>
@@ -1081,6 +1102,7 @@
             <span>.URDF</span>
             <span>.GLB</span>
             <span>.PLY (SH0-4)</span>
+            <span>.XYZ / .PCD / .LAS</span>
             <span>.SOG / .SPZ / .SPLAT</span>
           </div>
         </div>
@@ -36332,6 +36354,7 @@ void main() {
     let initialW2c = null;
     const props = [];
     let inVertex = false;
+    let faceCount = 0;
     for (const line of lines) {
       const w = line.split(/\s+/);
       if (w[0] === "format") format = w[1];
@@ -36343,6 +36366,7 @@ void main() {
       } else if (w[0] === "element") {
         inVertex = w[1] === "vertex";
         if (inVertex) vertexCount = parseInt(w[2], 10);
+        else if (w[1] === "face") faceCount = parseInt(w[2], 10) || 1;
       } else if (w[0] === "property" && inVertex && w[1] !== "list") {
         props.push({ type: w[1], name: w[w.length - 1] });
       }
@@ -36365,7 +36389,7 @@ void main() {
       "rot_3"
     ];
     const isGaussian = vertexCount > 0 && need.every((n) => propNames.includes(n));
-    return { endHeaderIdx, format, vertexCount, fov: fov2, initialNear, initialW2c, props, propNames, isGaussian };
+    return { endHeaderIdx, format, vertexCount, fov: fov2, initialNear, initialW2c, props, propNames, isGaussian, hasFaces: faceCount > 0 };
   }
   function parseGaussianPly(buffer, header) {
     const { endHeaderIdx, format, vertexCount, props, propNames } = header;
@@ -38977,7 +39001,7 @@ self.onmessage = e => {
       nodes.push({ name: node.name || part.name, mesh: meshIdx });
     }
     const gltfJson = {
-      asset: { version: "2.0", generator: "UniversalModelViewer" },
+      asset: { version: "2.0", generator: "Universal3DViewer" },
       scene: 0,
       scenes: [{ nodes: nodes.map((_, i) => i) }],
       nodes,
@@ -39019,7 +39043,9 @@ self.onmessage = e => {
       if (part.isSplat || !part.object.visible) continue;
       part.object.updateWorldMatrix(true, true);
       part.object.traverse((node) => {
-        if (node.isMesh && node.geometry?.attributes?.position) meshes.push({ node, part });
+        if (!node.isMesh || !node.geometry?.attributes?.position) return;
+        if (part.isPointCloud && !node.userData.isPointCloudMesh) return;
+        meshes.push({ node, part });
       });
     }
     if (!meshes.length) throw new Error("\u6CA1\u6709\u53EF\u5BFC\u51FA\u7684\u53EF\u89C1\u4E09\u89D2\u7F51\u683C");
@@ -39068,8 +39094,8 @@ self.onmessage = e => {
   }
   function exportObjZip(parts2) {
     const meshes = collectMeshes(parts2);
-    const obj = ["# Universal Model Viewer OBJ export", "mtllib model.mtl"];
-    const mtl = ["# Universal Model Viewer material library"];
+    const obj = ["# Universal 3D Viewer OBJ export", "mtllib model.mtl"];
+    const mtl = ["# Universal 3D Viewer material library"];
     let vertexOffset = 1;
     meshes.forEach(({ node }, meshIndex) => {
       const data = meshData(node);
@@ -39106,7 +39132,7 @@ self.onmessage = e => {
     if (!triangles) throw new Error("\u6CA1\u6709\u53EF\u5BFC\u51FA\u7684\u4E09\u89D2\u9762");
     const buffer = new ArrayBuffer(84 + triangles * 50);
     const view = new DataView(buffer);
-    const header = new TextEncoder().encode("Universal Model Viewer STL export");
+    const header = new TextEncoder().encode("Universal 3D Viewer STL export");
     new Uint8Array(buffer, 0, 80).set(header.subarray(0, 80));
     view.setUint32(80, triangles, true);
     let offset = 84;
@@ -39157,7 +39183,7 @@ self.onmessage = e => {
     const header = [
       "ply",
       "format binary_little_endian 1.0",
-      "comment Universal Model Viewer PLY export",
+      "comment Universal 3D Viewer PLY export",
       `element vertex ${vertexTotal}`,
       "property float x",
       "property float y",
@@ -39277,7 +39303,7 @@ self.onmessage = e => {
       cursor += chunk.length;
     }
     const json = {
-      asset: { version: "2.0", generator: "Universal Model Viewer" },
+      asset: { version: "2.0", generator: "Universal 3D Viewer" },
       scene: 0,
       scenes: [{ nodes: nodes.map((_, index) => index) }],
       nodes,
@@ -39288,6 +39314,436 @@ self.onmessage = e => {
       buffers: [{ byteLength: total, uri: `data:application/octet-stream;base64,${toBase64(buffer)}` }]
     };
     return new TextEncoder().encode(JSON.stringify(json));
+  }
+  var clamp01 = (value) => Math.max(0, Math.min(1, value));
+  function collectPoints(parts2) {
+    const points = [];
+    const v = new Vector3();
+    for (const part of parts2) {
+      if (part.isSplat || !part.object.visible) continue;
+      part.object.updateWorldMatrix(true, true);
+      part.object.traverse((node) => {
+        const isPointNode = node.isPoints && !node.userData.isPointCloud;
+        const isMeshNode = node.isMesh && !node.userData.isPointCloudMesh;
+        if (!isMeshNode && !isPointNode || !node.geometry?.attributes?.position) return;
+        const pos = node.geometry.attributes.position;
+        const colorAttr = node.geometry.attributes.color;
+        const base = materialColor(node);
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(node.matrixWorld);
+          const r = colorAttr ? colorAttr.getX(i) : base[0];
+          const g = colorAttr ? colorAttr.getY(i) : base[1];
+          const b = colorAttr ? colorAttr.getZ(i) : base[2];
+          points.push([v.x, v.y, v.z, r, g, b]);
+        }
+      });
+    }
+    if (!points.length) throw new Error("\u6CA1\u6709\u53EF\u5BFC\u51FA\u7684\u53EF\u89C1\u7F51\u683C\u9876\u70B9");
+    return points;
+  }
+  function exportXyz(parts2) {
+    const points = collectPoints(parts2);
+    const lines = ["# x y z r g b", "# exported by Universal 3D Viewer"];
+    for (const [x, y, z, r, g, b] of points) {
+      lines.push(
+        `${x.toFixed(6)} ${y.toFixed(6)} ${z.toFixed(6)} ${Math.round(clamp01(r) * 255)} ${Math.round(clamp01(g) * 255)} ${Math.round(clamp01(b) * 255)}`
+      );
+    }
+    return new TextEncoder().encode(lines.join("\n"));
+  }
+  function exportPcdAscii(parts2) {
+    const points = collectPoints(parts2);
+    const header = [
+      "# .PCD v0.7 - Point Cloud Data file format",
+      "VERSION 0.7",
+      "FIELDS x y z rgb",
+      "SIZE 4 4 4 4",
+      "TYPE F F F F",
+      "COUNT 1 1 1 1",
+      `WIDTH ${points.length}`,
+      "HEIGHT 1",
+      "VIEWPOINT 0 0 0 1 0 0 0",
+      `POINTS ${points.length}`,
+      "DATA ascii"
+    ];
+    const lines = header.slice();
+    const bits = new Uint32Array(1);
+    const asFloat = new Float32Array(bits.buffer);
+    for (const [x, y, z, r, g, b] of points) {
+      bits[0] = Math.round(clamp01(r) * 255) << 16 | Math.round(clamp01(g) * 255) << 8 | Math.round(clamp01(b) * 255);
+      lines.push(`${x.toFixed(6)} ${y.toFixed(6)} ${z.toFixed(6)} ${asFloat[0]}`);
+    }
+    return new TextEncoder().encode(`${lines.join("\n")}
+`);
+  }
+  function exportPlyPointCloud(parts2) {
+    const points = collectPoints(parts2);
+    const header = [
+      "ply",
+      "format binary_little_endian 1.0",
+      "comment Universal 3D Viewer point cloud",
+      `element vertex ${points.length}`,
+      "property float x",
+      "property float y",
+      "property float z",
+      "property uchar red",
+      "property uchar green",
+      "property uchar blue",
+      "end_header",
+      ""
+    ].join("\n");
+    const headerBytes = new TextEncoder().encode(header);
+    const stride = 15;
+    const buffer = new ArrayBuffer(headerBytes.length + points.length * stride);
+    const bytes = new Uint8Array(buffer);
+    bytes.set(headerBytes, 0);
+    const view = new DataView(buffer);
+    let offset = headerBytes.length;
+    for (const [x, y, z, r, g, b] of points) {
+      view.setFloat32(offset, x, true);
+      view.setFloat32(offset + 4, y, true);
+      view.setFloat32(offset + 8, z, true);
+      bytes[offset + 12] = Math.round(clamp01(r) * 255);
+      bytes[offset + 13] = Math.round(clamp01(g) * 255);
+      bytes[offset + 14] = Math.round(clamp01(b) * 255);
+      offset += stride;
+    }
+    return bytes;
+  }
+
+  // src/pointcloud.js
+  function colorScale(values) {
+    let max = 0;
+    for (const v of values) if (Number.isFinite(v) && v > max) max = v;
+    if (max > 255.5) return 1 / 65535;
+    if (max > 1.5) return 1 / 255;
+    return 1;
+  }
+  function parseTextPointCloud(text) {
+    const lines = text.split(/\r?\n/);
+    const raw = [];
+    let declared = 0;
+    let first = true;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) continue;
+      const nums = trimmed.split(/[\s,;]+/).filter(Boolean).map(Number);
+      if (nums.some((v) => !Number.isFinite(v))) continue;
+      if (first && nums.length === 1 && Number.isInteger(nums[0]) && nums[0] > 0) {
+        declared = nums[0];
+        first = false;
+        continue;
+      }
+      first = false;
+      if (nums.length >= 3) raw.push(nums);
+    }
+    if (!raw.length) throw new Error("XYZ \u70B9\u4E91\u4E2D\u6CA1\u6709\u6709\u6548\u5750\u6807");
+    const total = declared > 0 ? Math.min(declared, raw.length) : raw.length;
+    const positions = new Float32Array(total * 3);
+    const colorChannels = [];
+    for (let i = 0; i < total; i++) {
+      const row = raw[i];
+      positions[i * 3] = row[0];
+      positions[i * 3 + 1] = row[1];
+      positions[i * 3 + 2] = row[2];
+      let rgb = null;
+      if (row.length >= 6) rgb = [row[row.length - 3], row[row.length - 2], row[row.length - 1]];
+      else if (row.length === 4) rgb = [row[3], row[3], row[3]];
+      else if (row.length === 5) rgb = [row[3], row[3], row[3]];
+      if (rgb) colorChannels.push(rgb);
+    }
+    let colors = null;
+    if (colorChannels.length === total) {
+      const scale = colorScale(colorChannels.flat());
+      colors = new Float32Array(total * 3);
+      for (let i = 0; i < total; i++) {
+        const [r, g, b] = colorChannels[i];
+        colors[i * 3] = Math.max(0, Math.min(1, r * scale));
+        colors[i * 3 + 1] = Math.max(0, Math.min(1, g * scale));
+        colors[i * 3 + 2] = Math.max(0, Math.min(1, b * scale));
+      }
+    }
+    return { positions, colors, count: total };
+  }
+  function parsePcd(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const decoder = new TextDecoder("ascii");
+    let headerEnd = -1;
+    let lineStart = 0;
+    const limit = Math.min(bytes.length, 65536);
+    const headerLines = [];
+    for (let i = 0; i < limit; i++) {
+      if (bytes[i] === 10) {
+        headerLines.push(decoder.decode(bytes.subarray(lineStart, i)).replace(/\r$/, ""));
+        if (headerLines[headerLines.length - 1].trim().toLowerCase() === "data ascii" || headerLines[headerLines.length - 1].trim().toLowerCase() === "data binary" || headerLines[headerLines.length - 1].trim().toLowerCase() === "data binary_compressed") {
+          headerEnd = i + 1;
+          break;
+        }
+        lineStart = i + 1;
+      }
+    }
+    if (headerEnd < 0) throw new Error("PCD \u5934\u89E3\u6790\u5931\u8D25");
+    const info = { count: 0, fields: [], sizes: [], types: [] };
+    for (const line of headerLines) {
+      const [key2, ...rest] = line.trim().split(/\s+/);
+      const upper = key2.toUpperCase();
+      if (upper === "FIELDS") info.fields = rest;
+      else if (upper === "SIZE") info.sizes = rest.map(Number);
+      else if (upper === "TYPE") info.types = rest;
+      else if (upper === "COUNT") info.counts = rest.map(Number);
+      else if (upper === "POINTS") info.count = Number(rest[0]);
+      else if (upper === "DATA") info.data = rest[0].toLowerCase();
+    }
+    const counts = info.counts || info.fields.map(() => 1);
+    const xi = info.fields.indexOf("x");
+    const yi = info.fields.indexOf("y");
+    const zi = info.fields.indexOf("z");
+    if (xi < 0 || yi < 0 || zi < 0) throw new Error("PCD \u7F3A\u5C11 x/y/z \u5B57\u6BB5");
+    let rgbIndex = info.fields.findIndex((f) => f === "rgb" || f === "rgba");
+    const count = info.count || 0;
+    if (!count) throw new Error("PCD \u70B9\u6570\u4E3A 0");
+    if (info.data === "binary_compressed") throw new Error("\u6682\u4E0D\u652F\u6301 binary_compressed PCD\uFF0C\u8BF7\u53E6\u5B58\u4E3A ascii/binary");
+    if (info.data === "binary") {
+      const offsets = [];
+      let stride = 0;
+      for (let i = 0; i < info.fields.length; i++) {
+        offsets.push(stride);
+        stride += info.sizes[i] * counts[i];
+      }
+      const positions2 = new Float32Array(count * 3);
+      let colors2 = rgbIndex >= 0 ? new Float32Array(count * 3) : null;
+      const view = new DataView(buffer, headerEnd);
+      const read = (offset, fieldIndex) => {
+        const size = info.sizes[fieldIndex];
+        const type = info.types[fieldIndex];
+        if (type === "F") return size === 8 ? view.getFloat64(offset, true) : view.getFloat32(offset, true);
+        if (type === "I") return size === 8 ? Number(view.getBigInt64(offset, true)) : view.getInt32(offset, true);
+        return size === 8 ? Number(view.getBigUint64(offset, true)) : view.getUint32(offset, true);
+      };
+      for (let i = 0; i < count; i++) {
+        const base = headerEnd + i * stride;
+        positions2[i * 3] = read(base + offsets[xi], xi);
+        positions2[i * 3 + 1] = read(base + offsets[yi], yi);
+        positions2[i * 3 + 2] = read(base + offsets[zi], zi);
+        if (colors2) {
+          const off = base + offsets[rgbIndex];
+          if (info.types[rgbIndex] === "F" && info.sizes[rgbIndex] === 4) {
+            const packed = view.getFloat32(off, true);
+            const u32 = new Uint32Array(new Float32Array([packed]).buffer);
+            colors2[i * 3] = (u32[0] >> 16 & 255) / 255;
+            colors2[i * 3 + 1] = (u32[0] >> 8 & 255) / 255;
+            colors2[i * 3 + 2] = (u32[0] & 255) / 255;
+          } else {
+            const value = read(off, rgbIndex);
+            colors2[i * 3] = (value >> 16 & 255) / 255;
+            colors2[i * 3 + 1] = (value >> 8 & 255) / 255;
+            colors2[i * 3 + 2] = (value & 255) / 255;
+          }
+        }
+      }
+      return { positions: positions2, colors: colors2, count };
+    }
+    const body = decoder.decode(bytes.subarray(headerEnd));
+    const tokens = body.split(/[\s,;]+/).filter(Boolean);
+    const tokensPerPoint = counts.reduce((a, b) => a + b, 0);
+    const positions = new Float32Array(count * 3);
+    let colors = rgbIndex >= 0 ? new Float32Array(count * 3) : null;
+    const fieldOffsets = [];
+    let acc = 0;
+    for (let i = 0; i < counts.length; i++) {
+      fieldOffsets.push(acc);
+      acc += counts[i];
+    }
+    for (let i = 0; i < count; i++) {
+      const base = i * tokensPerPoint;
+      positions[i * 3] = Number(tokens[base + fieldOffsets[xi]]);
+      positions[i * 3 + 1] = Number(tokens[base + fieldOffsets[yi]]);
+      positions[i * 3 + 2] = Number(tokens[base + fieldOffsets[zi]]);
+      if (colors) {
+        const value = Number(tokens[base + fieldOffsets[rgbIndex]]);
+        const buf = new ArrayBuffer(4);
+        const dv = new DataView(buf);
+        if (info.types[rgbIndex] === "F") dv.setFloat32(0, value, true);
+        else dv.setUint32(0, value, true);
+        const u32 = new Uint32Array(buf);
+        colors[i * 3] = (u32[0] >> 16 & 255) / 255;
+        colors[i * 3 + 1] = (u32[0] >> 8 & 255) / 255;
+        colors[i * 3 + 2] = (u32[0] & 255) / 255;
+      }
+    }
+    return { positions, colors, count };
+  }
+  function parseLas(buffer) {
+    const view = new DataView(buffer);
+    if (view.getUint32(0, true) !== 1179861324) throw new Error("\u4E0D\u662F\u6709\u6548\u7684 LAS \u6587\u4EF6");
+    const versionMinor = view.getUint8(25);
+    const pointOffset = view.getUint32(96, true);
+    const formatByte = view.getUint8(104);
+    const pointFormat = formatByte & 63;
+    const recordLength = view.getUint16(105, true);
+    let count = view.getUint32(107, true);
+    if (versionMinor >= 4 && count === 0) {
+      count = Number(view.getBigUint64(247, true));
+    }
+    if ((formatByte & 128) !== 0) throw new Error("LAZ \u538B\u7F29\u70B9\u4E91\u6682\u4E0D\u652F\u6301\uFF0C\u8BF7\u8F6C\u4E3A LAS \u6216 PLY");
+    if (!count) throw new Error("LAS \u70B9\u6570\u4E3A 0");
+    const sx = view.getFloat64(131, true);
+    const sy = view.getFloat64(139, true);
+    const sz = view.getFloat64(147, true);
+    const ox = view.getFloat64(155, true);
+    const oy = view.getFloat64(163, true);
+    const oz = view.getFloat64(171, true);
+    const colorOffset = [2, 3, 5].includes(pointFormat) ? 20 : [7, 8, 10].includes(pointFormat) ? 30 : -1;
+    const positions = new Float32Array(count * 3);
+    const colors = colorOffset >= 0 ? new Float32Array(count * 3) : null;
+    for (let i = 0; i < count; i++) {
+      const base = pointOffset + i * recordLength;
+      positions[i * 3] = view.getInt32(base, true) * sx + ox;
+      positions[i * 3 + 1] = view.getInt32(base + 4, true) * sy + oy;
+      positions[i * 3 + 2] = view.getInt32(base + 8, true) * sz + oz;
+      if (colors) {
+        const r = view.getUint16(base + colorOffset, true) / 65535;
+        const g = view.getUint16(base + colorOffset + 2, true) / 65535;
+        const b = view.getUint16(base + colorOffset + 4, true) / 65535;
+        colors[i * 3] = r;
+        colors[i * 3 + 1] = g;
+        colors[i * 3 + 2] = b;
+      }
+    }
+    return { positions, colors, count };
+  }
+  function parsePointCloudBuffer(name, buffer) {
+    const suffix = name.slice(name.lastIndexOf(".")).toLowerCase();
+    if (suffix === ".pcd") return parsePcd(buffer);
+    if (suffix === ".las") return parseLas(buffer);
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
+    return parseTextPointCloud(text);
+  }
+  function estimateSpacing(positions, count) {
+    const sample = Math.min(count, 400);
+    const step = Math.max(1, Math.floor(count / sample));
+    const pts = [];
+    for (let i = 0; i < count && pts.length < sample; i += step) {
+      pts.push([positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]]);
+    }
+    if (pts.length < 2) return 0;
+    const dists = [];
+    for (let i = 0; i < pts.length; i++) {
+      let best = Infinity;
+      for (let j = 0; j < pts.length; j++) {
+        if (i === j) continue;
+        const dx = pts[i][0] - pts[j][0];
+        const dy = pts[i][1] - pts[j][1];
+        const dz = pts[i][2] - pts[j][2];
+        const d = dx * dx + dy * dy + dz * dz;
+        if (d > 0 && d < best) best = d;
+      }
+      if (Number.isFinite(best)) dists.push(Math.sqrt(best));
+    }
+    if (!dists.length) return 0;
+    dists.sort((a, b) => a - b);
+    return dists[Math.floor(dists.length / 2)];
+  }
+  function buildPointMesh(positions, count, maxPoints = 12e4, maxTriangles = 45e4) {
+    if (count < 4 || count > maxPoints) return null;
+    const spacing = estimateSpacing(positions, count);
+    if (!spacing || !Number.isFinite(spacing)) return null;
+    const cell = spacing * 1.7;
+    const maxEdge = spacing * 2.8;
+    const neighborLimit = 8;
+    const grid2 = /* @__PURE__ */ new Map();
+    const cellKey = (x, y, z) => `${x},${y},${z}`;
+    for (let i = 0; i < count; i++) {
+      const kx = Math.floor(positions[i * 3] / cell);
+      const ky = Math.floor(positions[i * 3 + 1] / cell);
+      const kz = Math.floor(positions[i * 3 + 2] / cell);
+      const key2 = cellKey(kx, ky, kz);
+      const bucket = grid2.get(key2);
+      if (bucket) bucket.push(i);
+      else grid2.set(key2, [i]);
+    }
+    const maxEdge2 = maxEdge * maxEdge;
+    const pairEdge2 = (maxEdge * 1.35) ** 2;
+    const indices = [];
+    const neighborBuf = [];
+    const distBuf = [];
+    for (let i = 0; i < count; i++) {
+      const px = positions[i * 3];
+      const py = positions[i * 3 + 1];
+      const pz = positions[i * 3 + 2];
+      const kx = Math.floor(px / cell);
+      const ky = Math.floor(py / cell);
+      const kz = Math.floor(pz / cell);
+      neighborBuf.length = 0;
+      distBuf.length = 0;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const bucket = grid2.get(cellKey(kx + dx, ky + dy, kz + dz));
+            if (!bucket) continue;
+            for (const j of bucket) {
+              if (j === i) continue;
+              const ax = positions[j * 3] - px;
+              const ay = positions[j * 3 + 1] - py;
+              const az = positions[j * 3 + 2] - pz;
+              const d2 = ax * ax + ay * ay + az * az;
+              if (d2 > 0 && d2 <= maxEdge2) {
+                neighborBuf.push(j);
+                distBuf.push(d2);
+              }
+            }
+          }
+        }
+      }
+      if (neighborBuf.length < 2) continue;
+      const order = neighborBuf.map((_, idx) => idx).sort((a, b) => distBuf[a] - distBuf[b]).slice(0, neighborLimit);
+      const nbrs = order.map((idx) => neighborBuf[idx]);
+      for (let a = 0; a < nbrs.length; a++) {
+        const j = nbrs[a];
+        for (let b = a + 1; b < nbrs.length; b++) {
+          const k = nbrs[b];
+          if (i > j || i > k) continue;
+          const dx = positions[j * 3] - positions[k * 3];
+          const dy = positions[j * 3 + 1] - positions[k * 3 + 1];
+          const dz = positions[j * 3 + 2] - positions[k * 3 + 2];
+          if (dx * dx + dy * dy + dz * dz > pairEdge2) continue;
+          const ux = positions[j * 3] - px;
+          const uy = positions[j * 3 + 1] - py;
+          const uz = positions[j * 3 + 2] - pz;
+          const vx = positions[k * 3] - px;
+          const vy = positions[k * 3 + 1] - py;
+          const vz = positions[k * 3 + 2] - pz;
+          const cx = uy * vz - uz * vy;
+          const cy = uz * vx - ux * vz;
+          const cz = ux * vy - uy * vx;
+          if (cx * cx + cy * cy + cz * cz < 1e-12) continue;
+          indices.push(i, j, k);
+          if (indices.length / 3 >= maxTriangles) break;
+        }
+        if (indices.length / 3 >= maxTriangles) break;
+      }
+      if (indices.length / 3 >= maxTriangles) break;
+    }
+    if (indices.length < 3) return null;
+    return { indices: new Uint32Array(indices), triangles: indices.length / 3, spacing };
+  }
+  function pointCloudGroup(parsed) {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new BufferAttribute(parsed.positions, 3));
+    if (parsed.colors) geometry.setAttribute("color", new BufferAttribute(parsed.colors, 3));
+    geometry.computeBoundingBox();
+    const material = new PointsMaterial({
+      size: 1,
+      sizeAttenuation: true,
+      vertexColors: !!parsed.colors,
+      color: 8421504
+    });
+    const points = new Points(geometry, material);
+    points.userData.isPointCloudPart = true;
+    const group = new Group();
+    group.add(points);
+    group.userData.isPointCloudPart = true;
+    return group;
   }
 
   // src/app.js
@@ -39303,7 +39759,7 @@ self.onmessage = e => {
     "#2f8f83",
     "#a3702d"
   ];
-  var COMPANION_EXTS = /* @__PURE__ */ new Set([".mtl", ".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
+  var COMPANION_EXTS = /* @__PURE__ */ new Set([".mtl", ".bin", ".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
   var stlLoader2 = new STLLoader();
   var plyLoader = new PLYLoader();
   var gltfLoader2 = new GLTFLoader();
@@ -39329,7 +39785,7 @@ self.onmessage = e => {
   var measureToggle = document.getElementById("measure-toggle");
   var measureOutput = document.getElementById("measure-output");
   var projToggle = document.getElementById("proj-toggle");
-  var wireframeToggle = document.getElementById("wireframe-toggle");
+  var displayModeSelect = document.getElementById("display-mode");
   var gridToggle = document.getElementById("grid-toggle");
   var undoBtn = document.getElementById("undo-btn");
   var redoBtn = document.getElementById("redo-btn");
@@ -39414,7 +39870,8 @@ self.onmessage = e => {
   var selected = null;
   var moveMode = false;
   var measureMode = false;
-  var wireframeMode = false;
+  var displayMode = "solid";
+  var DISPLAY_MODE_LABEL = { solid: "\u5B9E\u4F53", wireframe: "\u7EBF\u6846", points: "\u70B9\u4E91" };
   var dragging = null;
   var colorIndex = 0;
   var exactExplodeMm = 0;
@@ -39495,6 +39952,10 @@ self.onmessage = e => {
   }
   function applyMaterialModeToPart(part) {
     if (part.isSplat) return;
+    if (part.isPointCloud) {
+      syncPointCloudPart(part);
+      return;
+    }
     const useOrig = materialModeSelect.value === "original";
     const activeClipPlanes = clipToggle.getAttribute("aria-pressed") === "true" ? clipPlanes : null;
     part.object.traverse((node) => {
@@ -39504,7 +39965,8 @@ self.onmessage = e => {
       const mats = Array.isArray(node.material) ? node.material : [node.material];
       for (const m of mats) {
         if (!m) continue;
-        m.wireframe = wireframeMode;
+        m.wireframe = displayMode === "wireframe";
+        m.visible = displayMode !== "points";
         m.opacity = part.opacity * (m.userData?.baseOpacity ?? 1);
         m.transparent = m.opacity < 1;
         m.depthWrite = m.opacity >= 1;
@@ -39512,18 +39974,134 @@ self.onmessage = e => {
         m.clipShadows = true;
         m.needsUpdate = true;
       }
+      const points = node.userData.pointCloud;
+      if (points) {
+        points.material.opacity = part.opacity;
+        points.material.needsUpdate = true;
+      }
     });
+  }
+  var DISPLAY_MODE_ORDER = ["solid", "wireframe", "points"];
+  function pointCloudSize() {
+    return Math.max(0.02, assemblyCache.span * 32e-4);
+  }
+  function averageTextureColor(texture) {
+    if (!texture?.image) return null;
+    if (texture.userData?.avgColor) return texture.userData.avgColor;
+    try {
+      const size = 16;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(texture.image, 0, 0, size, size);
+      const data = ctx.getImageData(0, 0, size, size).data;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] === 0) continue;
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+        n += 1;
+      }
+      if (!n) return null;
+      const color = new Color().setRGB(r / n / 255, g / n / 255, b / n / 255, SRGBColorSpace);
+      texture.userData = texture.userData || {};
+      texture.userData.avgColor = color;
+      return color;
+    } catch {
+      return null;
+    }
+  }
+  function pointColorForMaterial(source, part, hasVertexColor) {
+    const color = new Color(source?.color ?? part.color);
+    if (hasVertexColor) return color;
+    const avg = averageTextureColor(source?.map);
+    if (avg) color.multiply(avg);
+    return color;
+  }
+  function usesVertexColors(source, geometry) {
+    return !!(source?.vertexColors && geometry?.attributes?.color);
+  }
+  function ensurePointsForMesh(mesh, part) {
+    if (mesh.userData.pointCloud) return mesh.userData.pointCloud;
+    const geometry = mesh.geometry;
+    if (!geometry?.attributes?.position) return null;
+    const source = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const hasVertexColor = usesVertexColors(source, geometry);
+    const material = new PointsMaterial({
+      size: pointCloudSize(),
+      sizeAttenuation: true,
+      vertexColors: hasVertexColor,
+      color: pointColorForMaterial(source, part, hasVertexColor),
+      transparent: true,
+      opacity: part.opacity,
+      depthWrite: true
+    });
+    const points = new Points(geometry, material);
+    points.userData.isPointCloud = true;
+    points.raycast = () => {
+    };
+    mesh.add(points);
+    mesh.userData.pointCloud = points;
+    return points;
+  }
+  function syncPointCloud(mesh, part, visible) {
+    const points = visible ? ensurePointsForMesh(mesh, part) : mesh.userData.pointCloud;
+    if (!points) return;
+    points.visible = visible;
+    if (!visible) return;
+    const source = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const hasVertexColor = usesVertexColors(source, mesh.geometry);
+    points.material.size = pointCloudSize();
+    points.material.opacity = part.opacity;
+    points.material.vertexColors = hasVertexColor;
+    points.material.clippingPlanes = source?.clippingPlanes ?? null;
+    points.material.color.copy(pointColorForMaterial(source, part, hasVertexColor));
+    points.material.needsUpdate = true;
+  }
+  function applyDisplayMode() {
+    const pointsMode = displayMode === "points";
+    for (const part of parts) {
+      if (part.isSplat) continue;
+      if (part.isPointCloud) {
+        syncPointCloudPart(part);
+        continue;
+      }
+      applyMaterialModeToPart(part);
+      part.object.traverse((node) => {
+        if (!node.isMesh) return;
+        syncPointCloud(node, part, pointsMode);
+      });
+    }
+    markDirty();
+  }
+  function cycleDisplayMode() {
+    const index = DISPLAY_MODE_ORDER.indexOf(displayMode);
+    displayMode = DISPLAY_MODE_ORDER[(index + 1) % DISPLAY_MODE_ORDER.length];
+    if (displayModeSelect) displayModeSelect.value = displayMode;
+    applyDisplayMode();
+    toast(`\u663E\u793A\u6A21\u5F0F\uFF1A${DISPLAY_MODE_LABEL[displayMode]}`);
   }
   function registerPart(name, object3d, source = name) {
     const meshes = [];
+    const pointNodes = [];
     object3d.updateWorldMatrix(true, true);
     object3d.traverse((node) => {
-      if (!node.isMesh) return;
-      if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
-      meshes.push(node);
+      if (node.isMesh) {
+        if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+        meshes.push(node);
+      } else if (node.isPoints && !node.userData.isPointCloud) {
+        if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+        pointNodes.push(node);
+      }
     });
-    if (!meshes.length) return null;
+    if (!meshes.length && !pointNodes.length) return null;
     const isSplat = !!object3d.userData.isGaussianSplat || meshes.some((m) => m.userData.isGaussianSplat);
+    const isPointCloud = !isSplat && meshes.length === 0 && pointNodes.length > 0;
     const color = nextColor();
     if (!isSplat) {
       for (const mesh of meshes) {
@@ -39539,12 +40117,17 @@ self.onmessage = e => {
           side: DoubleSide
         });
       }
+      for (const points of pointNodes) {
+        if (points.material) points.material.userData.baseOpacity = points.material.opacity ?? 1;
+      }
     }
     const box = new Box3().setFromObject(object3d);
     const center = box.getCenter(new Vector3());
+    const sizeVec = box.isEmpty() ? new Vector3(1, 1, 1) : box.getSize(new Vector3());
     const splatCount = isSplat ? meshes.reduce((sum, m) => sum + (m.userData.splatCount || 0), 0) : 0;
     const shDegree = isSplat ? Math.max(0, ...meshes.map((m) => m.userData.shDegree || 0)) : 0;
     const maxShDegree = isSplat ? Math.max(0, ...meshes.map((m) => m.userData.maxShDegree ?? (m.userData.shDegree || 0))) : 0;
+    const pointCount = isPointCloud ? pointNodes.reduce((sum, p) => sum + (p.geometry.attributes.position?.count || 0), 0) : 0;
     const part = {
       id: `part-${parts.length}`,
       name,
@@ -39555,25 +40138,90 @@ self.onmessage = e => {
       userOffset: new Vector3(),
       baseBox: box.clone(),
       center0: center.clone(),
-      triangles: isSplat ? 0 : meshes.reduce((sum, mesh) => sum + trianglesOf(mesh.geometry), 0),
+      triangles: isSplat || isPointCloud ? 0 : meshes.reduce((sum, mesh) => sum + trianglesOf(mesh.geometry), 0),
       splatCount,
       shDegree,
       maxShDegree,
       renderStructure: isSplat ? describeShPipeline(shDegree, splatCount) : null,
       isSplat,
+      isPointCloud,
+      pointCount,
+      pointsNode: isPointCloud ? pointNodes[0] : null,
+      pointMesh: null,
+      meshTriangles: 0,
       splatParsed: object3d.userData.parsedSplat || null,
       urdfJoints: object3d.userData.urdfJoints || null,
       initialW2c: object3d.userData.initialW2c || null,
       initialFov: object3d.userData.initialFov || null,
       opacity: 1
     };
+    if (isPointCloud && part.pointsNode) {
+      const material = part.pointsNode.material;
+      material.size = Math.max(sizeVec.length() * 4e-3, 0.01);
+      if (material.vertexColors) material.color.set("#ffffff");
+      else material.color.set(color);
+      buildPointCloudMeshForPart(part);
+    }
     applyMaterialModeToPart(part);
     object3d.userData.partId = part.id;
     for (const mesh of meshes) mesh.userData.partId = part.id;
+    for (const points of pointNodes) points.userData.partId = part.id;
     parts.push(part);
     if (!isSplat) modelRoot.add(object3d);
     else modelRoot.add(object3d);
     return part;
+  }
+  function buildPointCloudMeshForPart(part) {
+    const points = part.pointsNode;
+    const position = points?.geometry?.attributes?.position;
+    if (!position) return null;
+    const result = buildPointMesh(position.array, position.count);
+    if (!result) return null;
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new BufferAttribute(position.array, 3));
+    geometry.setIndex(new BufferAttribute(result.indices, 1));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingBox();
+    const material = new MeshStandardMaterial({
+      color: part.color,
+      metalness: 0.08,
+      roughness: 0.62,
+      side: DoubleSide
+    });
+    if (points.geometry.attributes.color) {
+      material.vertexColors = true;
+      material.color.set("#ffffff");
+    }
+    const mesh = new Mesh(geometry, material);
+    mesh.userData.isPointCloudMesh = true;
+    mesh.userData.partId = part.id;
+    mesh.visible = displayMode !== "points";
+    part.object.add(mesh);
+    part.pointMesh = mesh;
+    part.meshTriangles = result.triangles;
+    return mesh;
+  }
+  function syncPointCloudPart(part) {
+    const points = part.pointsNode;
+    const mesh = part.pointMesh;
+    const pointsMode = displayMode === "points";
+    if (points) {
+      points.visible = pointsMode || !mesh;
+      const material = points.material;
+      material.opacity = part.opacity;
+      material.transparent = part.opacity < 1;
+      material.depthWrite = part.opacity >= 1;
+      material.needsUpdate = true;
+    }
+    if (mesh) {
+      mesh.visible = !pointsMode;
+      const material = mesh.material;
+      material.wireframe = displayMode === "wireframe";
+      material.opacity = part.opacity;
+      material.transparent = part.opacity < 1;
+      material.depthWrite = part.opacity >= 1;
+      material.needsUpdate = true;
+    }
   }
   function rebuildAssemblyCache() {
     if (!parts.length) {
@@ -39659,6 +40307,10 @@ self.onmessage = e => {
   function disposePartObject(object3d) {
     modelRoot.remove(object3d);
     object3d.traverse((node) => {
+      if (node.userData.pointCloud) {
+        node.userData.pointCloud.material?.dispose?.();
+        node.userData.pointCloud = null;
+      }
       if (node.isMesh) {
         node.geometry.dispose();
         const mats = /* @__PURE__ */ new Set([node.material, node.userData.origMaterial, node.userData.paletteMaterial]);
@@ -39670,6 +40322,9 @@ self.onmessage = e => {
             sub?.dispose?.();
           }
         }
+      } else if (node.isPoints && !node.userData.isPointCloud) {
+        node.geometry.dispose();
+        node.material?.dispose?.();
       }
     });
   }
@@ -39678,7 +40333,7 @@ self.onmessage = e => {
       p.id = `part-${idx}`;
       p.object.userData.partId = p.id;
       p.object.traverse((node) => {
-        if (node.isMesh) node.userData.partId = p.id;
+        if (node.isMesh || node.isPoints) node.userData.partId = p.id;
       });
     });
   }
@@ -39769,7 +40424,10 @@ self.onmessage = e => {
     return part.name;
   }
   function childNodesOf(node) {
-    return node.children.filter((child) => child.isMesh || child.children.length);
+    return node.children.filter((child) => {
+      if (child.userData.isPointCloud || child.userData.isPointCloudMesh) return false;
+      return child.isMesh || child.children.length;
+    });
   }
   function nodeDisplayName(node, index) {
     if (node.name) return node.name;
@@ -39846,12 +40504,12 @@ self.onmessage = e => {
     }
     const icon = document.createElement("span");
     icon.className = "tree-icon";
-    icon.textContent = part.isSplat ? "\u2726" : "\u25A6";
+    icon.textContent = part.isSplat ? "\u2726" : part.isPointCloud ? "\u2058" : "\u25A6";
     const name = document.createElement("button");
     name.type = "button";
     name.className = "tree-name";
     name.textContent = shortPartName(part);
-    name.title = part.isSplat ? `${part.name} \xB7 ${part.splatCount.toLocaleString()} \u9AD8\u65AF` : `${part.name} \xB7 ${part.triangles.toLocaleString()} \u4E09\u89D2\u9762`;
+    name.title = part.isSplat ? `${part.name} \xB7 ${part.splatCount.toLocaleString()} \u9AD8\u65AF` : part.isPointCloud ? `${part.name} \xB7 ${part.pointCount.toLocaleString()} \u70B9` : `${part.name} \xB7 ${part.triangles.toLocaleString()} \u4E09\u89D2\u9762`;
     name.addEventListener("click", () => selectPart(part.id));
     const vis = document.createElement("input");
     vis.type = "checkbox";
@@ -40008,7 +40666,7 @@ self.onmessage = e => {
     addRow("\u540D\u79F0", nameEl);
     const infoEl = document.createElement("span");
     infoEl.className = "prop-value";
-    infoEl.textContent = part.isSplat ? `3DGS \xB7 ${part.splatCount.toLocaleString()} \u9AD8\u65AF \xB7 SH${part.shDegree}` : `\u7F51\u683C \xB7 ${part.triangles.toLocaleString()} \u4E09\u89D2\u9762`;
+    infoEl.textContent = part.isSplat ? `3DGS \xB7 ${part.splatCount.toLocaleString()} \u9AD8\u65AF \xB7 SH${part.shDegree}` : part.isPointCloud ? `\u70B9\u4E91 \xB7 ${part.pointCount.toLocaleString()} \u70B9${part.meshTriangles ? ` \xB7 \u7F51\u683C ${part.meshTriangles.toLocaleString()} \u9762` : " \xB7 \u672A\u7F51\u683C\u5316"}` : `\u7F51\u683C \xB7 ${part.triangles.toLocaleString()} \u4E09\u89D2\u9762`;
     addRow("\u7C7B\u578B", infoEl);
     const visBox = document.createElement("input");
     visBox.type = "checkbox";
@@ -40044,12 +40702,22 @@ self.onmessage = e => {
         part.color = color.value;
         part.object.traverse((node) => {
           if (node.isMesh && node.userData.paletteMaterial) node.userData.paletteMaterial.color.set(color.value);
+          if (part.isPointCloud && node.isPoints && !node.userData.isPointCloud) {
+            node.material.vertexColors = false;
+            node.material.color.set(color.value);
+            node.material.needsUpdate = true;
+          }
+          if (part.isPointCloud && node.userData.isPointCloudMesh) {
+            node.material.vertexColors = false;
+            node.material.color.set(color.value);
+            node.material.needsUpdate = true;
+          }
         });
         markDirty();
       });
       addRow("\u989C\u8272", color);
     }
-    if (!part.isSplat && imageFiles.size) {
+    if (!part.isSplat && !part.isPointCloud && imageFiles.size) {
       const texSelect = document.createElement("select");
       texSelect.className = "prop-select";
       const none = document.createElement("option");
@@ -40175,22 +40843,33 @@ self.onmessage = e => {
   function summarize() {
     if (emptyDropzone) emptyDropzone.hidden = parts.length > 0;
     if (statusDot) statusDot.classList.toggle("active", parts.length > 0);
-    if (!parts.length) {
-      setStatus("\u672A\u52A0\u8F7D\u6A21\u578B");
-      const emptyPly = document.getElementById("export-ply");
-      if (emptyPly) emptyPly.disabled = true;
-      return;
+    const hasMesh = parts.some((part) => !part.isSplat && !part.isPointCloud || part.isPointCloud && part.pointMesh);
+    const hasPointCloud = parts.some((part) => part.isPointCloud);
+    const hasSplat = parts.some((part) => part.isSplat);
+    for (const id of ["export-glb", "export-gltf", "export-obj", "export-stl", "export-mesh-ply"]) {
+      const button = document.getElementById(id);
+      if (button) button.disabled = !hasMesh;
+    }
+    for (const id of ["export-xyz", "export-pcd", "export-pc-ply"]) {
+      const button = document.getElementById(id);
+      if (button) button.disabled = !(hasMesh || hasPointCloud);
     }
     const plyButton = document.getElementById("export-ply");
-    if (plyButton) plyButton.disabled = !parts.some((part) => part.isSplat);
+    if (plyButton) plyButton.disabled = !hasSplat;
+    if (!parts.length) {
+      setStatus("\u672A\u52A0\u8F7D\u6A21\u578B");
+      return;
+    }
     const box = new Box3();
     for (const part of parts) if (part.object.visible) box.expandByObject(part.object);
     const size = box.isEmpty() ? new Vector3() : box.getSize(new Vector3());
     const triangles = parts.reduce((sum, part) => sum + part.triangles, 0);
     const splats = parts.reduce((sum, part) => sum + part.splatCount, 0);
+    const points = parts.reduce((sum, part) => sum + (part.pointCount || 0), 0);
     const stats = [];
     stats.push(`${parts.length} \u4E2A\u6A21\u578B/\u96F6\u4EF6`);
     if (triangles > 0) stats.push(`${Math.round(triangles).toLocaleString()} \u4E09\u89D2\u9762`);
+    if (points > 0) stats.push(`${points.toLocaleString()} \u70B9`);
     if (splats > 0) stats.push(`${splats.toLocaleString()} \u9AD8\u65AF`);
     stats.push(`\u5305\u56F4\u76D2 ${size.x.toFixed(1)} \xD7 ${size.y.toFixed(1)} \xD7 ${size.z.toFixed(1)} mm`);
     setStatus(stats.join(" \xB7 "));
@@ -40328,11 +41007,13 @@ self.onmessage = e => {
       -((event.clientY - rect.top) / rect.height) * 2 + 1
     );
     raycaster.setFromCamera(pointerNdc, activeCam);
+    raycaster.params.Points = { threshold: Math.max(0.01, assemblyCache.span * 4e-3) };
     const meshList = [];
     for (const part of parts) {
       if (!part.object.visible || part.isSplat) continue;
       part.object.traverse((node) => {
         if (node.isMesh) meshList.push(node);
+        else if (node.isPoints && !node.userData.isPointCloud) meshList.push(node);
       });
     }
     const hit = raycaster.intersectObjects(meshList, false)[0];
@@ -40532,10 +41213,28 @@ self.onmessage = e => {
         return splatCompositor.createProxyGroup(parseGaussianPly(buffer, header));
       }
       const g = plyLoader.parse(buffer);
+      if (header && !header.hasFaces) {
+        g.computeBoundingBox();
+        const mat = new PointsMaterial({
+          size: 1,
+          sizeAttenuation: true,
+          vertexColors: !!g.attributes.color,
+          color: 8421504
+        });
+        const points = new Points(g, mat);
+        points.userData.isPointCloudPart = true;
+        const grp2 = new Group();
+        grp2.add(points);
+        grp2.userData.isPointCloudPart = true;
+        return grp2;
+      }
       g.computeVertexNormals();
       const grp = new Group();
       grp.add(new Mesh(g));
       return grp;
+    }
+    if (suffix === ".xyz" || suffix === ".pcd" || suffix === ".las" || suffix === ".pts" || suffix === ".asc") {
+      return pointCloudGroup(parsePointCloudBuffer(name, buffer));
     }
     if (suffix === ".splat") return splatCompositor.createProxyGroup(parseSplatFile(buffer));
     if (suffix === ".spz") return splatCompositor.createProxyGroup(await parseSpzFile(buffer));
@@ -40626,12 +41325,13 @@ self.onmessage = e => {
     for (const [partName, object] of objectsFromGroup(group, name)) {
       if (registerPart(partName, object, name)) added += 1;
     }
-    if (!added) throw new Error(`${name} \u4E2D\u6CA1\u6709\u53EF\u7528\u7F51\u683C\u6216\u9AD8\u65AF`);
+    if (!added) throw new Error(`${name} \u4E2D\u6CA1\u6709\u53EF\u7528\u7F51\u683C\u3001\u70B9\u4E91\u6216\u9AD8\u65AF`);
     syncDefaultExplodeMax();
     splatCompositor.syncParts(parts, selected);
     refreshUrdfJointsUi();
     refreshPartsList();
     applyTransforms();
+    applyDisplayMode();
     return added;
   }
   async function loadFiles(files) {
@@ -41006,6 +41706,27 @@ self.onmessage = e => {
       toast(`\u5BFC\u51FA\u5931\u8D25\uFF1A${err.message}`);
     }
   });
+  document.getElementById("export-xyz").addEventListener("click", async () => {
+    try {
+      await saveBytes(exportXyz(parts), "xyz", "text/plain", "XYZ \u70B9\u4E91");
+    } catch (err) {
+      toast(`\u5BFC\u51FA\u5931\u8D25\uFF1A${err.message}`);
+    }
+  });
+  document.getElementById("export-pcd").addEventListener("click", async () => {
+    try {
+      await saveBytes(exportPcdAscii(parts), "pcd", "text/plain", "PCD \u70B9\u4E91");
+    } catch (err) {
+      toast(`\u5BFC\u51FA\u5931\u8D25\uFF1A${err.message}`);
+    }
+  });
+  document.getElementById("export-pc-ply").addEventListener("click", async () => {
+    try {
+      await saveBytes(exportPlyPointCloud(parts), "ply", "application/octet-stream", "\u70B9\u4E91 PLY");
+    } catch (err) {
+      toast(`\u5BFC\u51FA\u5931\u8D25\uFF1A${err.message}`);
+    }
+  });
   document.getElementById("export-ply").addEventListener("click", async () => {
     const splatPart = (selected && selected.isSplat ? selected : null) || parts.find((p) => p.isSplat);
     if (!splatPart) {
@@ -41043,11 +41764,9 @@ self.onmessage = e => {
     });
   }
   projToggle.addEventListener("click", () => toggleProjection());
-  wireframeToggle.addEventListener("click", () => {
-    wireframeMode = !wireframeMode;
-    wireframeToggle.setAttribute("aria-pressed", String(wireframeMode));
-    for (const p of parts) applyMaterialModeToPart(p);
-    markDirty();
+  displayModeSelect.addEventListener("change", () => {
+    displayMode = displayModeSelect.value;
+    applyDisplayMode();
   });
   gridToggle.addEventListener("click", () => {
     grid.visible = !grid.visible;
@@ -41095,7 +41814,7 @@ self.onmessage = e => {
       toggleProjection();
     } else if (k === "w") {
       event.preventDefault();
-      wireframeToggle.click();
+      cycleDisplayMode();
     } else if (k === "g") {
       event.preventDefault();
       gridToggle.click();

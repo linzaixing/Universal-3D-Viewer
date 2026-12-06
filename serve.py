@@ -66,7 +66,7 @@ def main() -> None:
     import os
     port = args.port or int(os.environ.get("PORT", 8788))
     server = make_server(port, args.dir)
-    print(f"Universal model viewer: http://0.0.0.0:{server.server_address[1]}/")
+    print(f"Universal 3D Viewer: http://0.0.0.0:{server.server_address[1]}/")
     print("Path loading uses /__fs__/<absolute path>; loopback only.")
     server.serve_forever()
 

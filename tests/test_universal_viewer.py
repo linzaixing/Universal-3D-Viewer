@@ -1,4 +1,4 @@
-"""End-to-end checks for the standalone universal model viewer."""
+"""End-to-end checks for the standalone universal 3D viewer."""
 
 import gzip
 import json

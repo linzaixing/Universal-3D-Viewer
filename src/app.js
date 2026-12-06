@@ -25,13 +25,17 @@ import {
 import {
   exportGltfJson,
   exportObjZip,
+  exportPcdAscii,
   exportPlyMesh,
+  exportPlyPointCloud,
   exportStlBinary,
+  exportXyz,
 } from "./exporters.js";
+import { buildPointMesh, parsePointCloudBuffer, pointCloudGroup } from "./pointcloud.js";
 
 const PALETTE = ["#0b8888", "#e59b39", "#4c809f", "#bd7559", "#7c6bb0",
   "#5d9c59", "#c05661", "#64748b", "#2f8f83", "#a3702d"];
-const COMPANION_EXTS = new Set([".mtl", ".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
+const COMPANION_EXTS = new Set([".mtl", ".bin", ".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
 const stlLoader = new STLLoader();
 const plyLoader = new PLYLoader();
 const gltfLoader = new GLTFLoader();
@@ -58,7 +62,7 @@ const clipControls = document.getElementById("clip-controls");
 const measureToggle = document.getElementById("measure-toggle");
 const measureOutput = document.getElementById("measure-output");
 const projToggle = document.getElementById("proj-toggle");
-const wireframeToggle = document.getElementById("wireframe-toggle");
+const displayModeSelect = document.getElementById("display-mode");
 const gridToggle = document.getElementById("grid-toggle");
 const undoBtn = document.getElementById("undo-btn");
 const redoBtn = document.getElementById("redo-btn");
@@ -149,7 +153,8 @@ const textureCache = new Map();
 let selected = null;
 let moveMode = false;
 let measureMode = false;
-let wireframeMode = false;
+let displayMode = "solid";
+const DISPLAY_MODE_LABEL = { solid: "实体", wireframe: "线框", points: "点云" };
 let dragging = null;
 let colorIndex = 0;
 let exactExplodeMm = 0;
@@ -244,6 +249,10 @@ function syncUndoButtons() {
 
 function applyMaterialModeToPart(part) {
   if (part.isSplat) return;
+  if (part.isPointCloud) {
+    syncPointCloudPart(part);
+    return;
+  }
   const useOrig = materialModeSelect.value === "original";
   const activeClipPlanes = clipToggle.getAttribute("aria-pressed") === "true" ? clipPlanes : null;
   part.object.traverse(node => {
@@ -253,7 +262,8 @@ function applyMaterialModeToPart(part) {
     const mats = Array.isArray(node.material) ? node.material : [node.material];
     for (const m of mats) {
       if (!m) continue;
-      m.wireframe = wireframeMode;
+      m.wireframe = displayMode === "wireframe";
+      m.visible = displayMode !== "points";
       m.opacity = part.opacity * (m.userData?.baseOpacity ?? 1);
       m.transparent = m.opacity < 1;
       m.depthWrite = m.opacity >= 1;
@@ -261,19 +271,147 @@ function applyMaterialModeToPart(part) {
       m.clipShadows = true;
       m.needsUpdate = true;
     }
+    const points = node.userData.pointCloud;
+    if (points) {
+      points.material.opacity = part.opacity;
+      points.material.needsUpdate = true;
+    }
   });
+}
+
+// ---------------- 显示模式：实体 / 线框 / 点云 ----------------
+
+const DISPLAY_MODE_ORDER = ["solid", "wireframe", "points"];
+
+function pointCloudSize() {
+  return Math.max(0.02, assemblyCache.span * 0.0032);
+}
+
+// 点云颜色与线框保持一致：跟随当前生效材质（色板色或原材质色、顶点色、贴图平均色）
+function averageTextureColor(texture) {
+  if (!texture?.image) return null;
+  if (texture.userData?.avgColor) return texture.userData.avgColor;
+  try {
+    const size = 16;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(texture.image, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      r += data[i];
+      g += data[i + 1];
+      b += data[i + 2];
+      n += 1;
+    }
+    if (!n) return null;
+    const color = new THREE.Color().setRGB(r / n / 255, g / n / 255, b / n / 255, THREE.SRGBColorSpace);
+    texture.userData = texture.userData || {};
+    texture.userData.avgColor = color;
+    return color;
+  } catch {
+    return null;
+  }
+}
+
+function pointColorForMaterial(source, part, hasVertexColor) {
+  const color = new THREE.Color(source?.color ?? part.color);
+  if (hasVertexColor) return color;
+  const avg = averageTextureColor(source?.map);
+  if (avg) color.multiply(avg);
+  return color;
+}
+
+function usesVertexColors(source, geometry) {
+  return !!(source?.vertexColors && geometry?.attributes?.color);
+}
+
+function ensurePointsForMesh(mesh, part) {
+  if (mesh.userData.pointCloud) return mesh.userData.pointCloud;
+  const geometry = mesh.geometry;
+  if (!geometry?.attributes?.position) return null;
+  const source = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  const hasVertexColor = usesVertexColors(source, geometry);
+  const material = new THREE.PointsMaterial({
+    size: pointCloudSize(),
+    sizeAttenuation: true,
+    vertexColors: hasVertexColor,
+    color: pointColorForMaterial(source, part, hasVertexColor),
+    transparent: true,
+    opacity: part.opacity,
+    depthWrite: true,
+  });
+  const points = new THREE.Points(geometry, material);
+  points.userData.isPointCloud = true;
+  // 点云仅用于显示，拾取仍由网格负责
+  points.raycast = () => {};
+  mesh.add(points);
+  mesh.userData.pointCloud = points;
+  return points;
+}
+
+function syncPointCloud(mesh, part, visible) {
+  const points = visible ? ensurePointsForMesh(mesh, part) : mesh.userData.pointCloud;
+  if (!points) return;
+  points.visible = visible;
+  if (!visible) return;
+  const source = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  const hasVertexColor = usesVertexColors(source, mesh.geometry);
+  points.material.size = pointCloudSize();
+  points.material.opacity = part.opacity;
+  points.material.vertexColors = hasVertexColor;
+  points.material.clippingPlanes = source?.clippingPlanes ?? null;
+  points.material.color.copy(pointColorForMaterial(source, part, hasVertexColor));
+  points.material.needsUpdate = true;
+}
+
+function applyDisplayMode() {
+  const pointsMode = displayMode === "points";
+  for (const part of parts) {
+    if (part.isSplat) continue;
+    if (part.isPointCloud) {
+      syncPointCloudPart(part);
+      continue;
+    }
+    applyMaterialModeToPart(part);
+    part.object.traverse(node => {
+      if (!node.isMesh) return;
+      syncPointCloud(node, part, pointsMode);
+    });
+  }
+  markDirty();
+}
+
+function cycleDisplayMode() {
+  const index = DISPLAY_MODE_ORDER.indexOf(displayMode);
+  displayMode = DISPLAY_MODE_ORDER[(index + 1) % DISPLAY_MODE_ORDER.length];
+  if (displayModeSelect) displayModeSelect.value = displayMode;
+  applyDisplayMode();
+  toast(`显示模式：${DISPLAY_MODE_LABEL[displayMode]}`);
 }
 
 function registerPart(name, object3d, source = name) {
   const meshes = [];
+  const pointNodes = [];
   object3d.updateWorldMatrix(true, true);
   object3d.traverse(node => {
-    if (!node.isMesh) return;
-    if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
-    meshes.push(node);
+    if (node.isMesh) {
+      if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+      meshes.push(node);
+    } else if (node.isPoints && !node.userData.isPointCloud) {
+      if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+      pointNodes.push(node);
+    }
   });
-  if (!meshes.length) return null;
+  if (!meshes.length && !pointNodes.length) return null;
   const isSplat = !!object3d.userData.isGaussianSplat || meshes.some(m => m.userData.isGaussianSplat);
+  const isPointCloud = !isSplat && meshes.length === 0 && pointNodes.length > 0;
   const color = nextColor();
   if (!isSplat) {
     for (const mesh of meshes) {
@@ -286,12 +424,19 @@ function registerPart(name, object3d, source = name) {
         color, metalness: 0.08, roughness: 0.62, side: THREE.DoubleSide,
       });
     }
+    for (const points of pointNodes) {
+      if (points.material) points.material.userData.baseOpacity = points.material.opacity ?? 1;
+    }
   }
   const box = new THREE.Box3().setFromObject(object3d);
   const center = box.getCenter(new THREE.Vector3());
+  const sizeVec = box.isEmpty() ? new THREE.Vector3(1, 1, 1) : box.getSize(new THREE.Vector3());
   const splatCount = isSplat ? meshes.reduce((sum, m) => sum + (m.userData.splatCount || 0), 0) : 0;
   const shDegree = isSplat ? Math.max(0, ...meshes.map(m => m.userData.shDegree || 0)) : 0;
   const maxShDegree = isSplat ? Math.max(0, ...meshes.map(m => m.userData.maxShDegree ?? (m.userData.shDegree || 0))) : 0;
+  const pointCount = isPointCloud
+    ? pointNodes.reduce((sum, p) => sum + (p.geometry.attributes.position?.count || 0), 0)
+    : 0;
   const part = {
     id: `part-${parts.length}`,
     name,
@@ -302,25 +447,93 @@ function registerPart(name, object3d, source = name) {
     userOffset: new THREE.Vector3(),
     baseBox: box.clone(),
     center0: center.clone(),
-    triangles: isSplat ? 0 : meshes.reduce((sum, mesh) => sum + trianglesOf(mesh.geometry), 0),
+    triangles: (isSplat || isPointCloud) ? 0 : meshes.reduce((sum, mesh) => sum + trianglesOf(mesh.geometry), 0),
     splatCount,
     shDegree,
     maxShDegree,
     renderStructure: isSplat ? describeShPipeline(shDegree, splatCount) : null,
     isSplat,
+    isPointCloud,
+    pointCount,
+    pointsNode: isPointCloud ? pointNodes[0] : null,
+    pointMesh: null,
+    meshTriangles: 0,
     splatParsed: object3d.userData.parsedSplat || null,
     urdfJoints: object3d.userData.urdfJoints || null,
     initialW2c: object3d.userData.initialW2c || null,
     initialFov: object3d.userData.initialFov || null,
     opacity: 1.0,
   };
+  if (isPointCloud && part.pointsNode) {
+    const material = part.pointsNode.material;
+    material.size = Math.max(sizeVec.length() * 0.004, 0.01);
+    if (material.vertexColors) material.color.set("#ffffff");
+    else material.color.set(color);
+    buildPointCloudMeshForPart(part);
+  }
   applyMaterialModeToPart(part);
   object3d.userData.partId = part.id;
   for (const mesh of meshes) mesh.userData.partId = part.id;
+  for (const points of pointNodes) points.userData.partId = part.id;
   parts.push(part);
   if (!isSplat) modelRoot.add(object3d);
   else modelRoot.add(object3d);
   return part;
+}
+
+// 点云网格化：体素邻接三角化，作为实体的显示网格；也可切到线框查看边线
+function buildPointCloudMeshForPart(part) {
+  const points = part.pointsNode;
+  const position = points?.geometry?.attributes?.position;
+  if (!position) return null;
+  const result = buildPointMesh(position.array, position.count);
+  if (!result) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(position.array, 3));
+  geometry.setIndex(new THREE.BufferAttribute(result.indices, 1));
+  geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  const material = new THREE.MeshStandardMaterial({
+    color: part.color,
+    metalness: 0.08,
+    roughness: 0.62,
+    side: THREE.DoubleSide,
+  });
+  if (points.geometry.attributes.color) {
+    material.vertexColors = true;
+    material.color.set("#ffffff");
+  }
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.userData.isPointCloudMesh = true;
+  mesh.userData.partId = part.id;
+  mesh.visible = displayMode !== "points";
+  part.object.add(mesh);
+  part.pointMesh = mesh;
+  part.meshTriangles = result.triangles;
+  return mesh;
+}
+
+function syncPointCloudPart(part) {
+  const points = part.pointsNode;
+  const mesh = part.pointMesh;
+  const pointsMode = displayMode === "points";
+  if (points) {
+    points.visible = pointsMode || !mesh;
+    const material = points.material;
+    material.opacity = part.opacity;
+    material.transparent = part.opacity < 1;
+    material.depthWrite = part.opacity >= 1;
+    material.needsUpdate = true;
+  }
+  if (mesh) {
+    mesh.visible = !pointsMode;
+    const material = mesh.material;
+    material.wireframe = displayMode === "wireframe";
+    material.opacity = part.opacity;
+    material.transparent = part.opacity < 1;
+    material.depthWrite = part.opacity >= 1;
+    material.needsUpdate = true;
+  }
 }
 
 function rebuildAssemblyCache() {
@@ -414,6 +627,10 @@ function applyTransforms() {
 function disposePartObject(object3d) {
   modelRoot.remove(object3d);
   object3d.traverse(node => {
+    if (node.userData.pointCloud) {
+      node.userData.pointCloud.material?.dispose?.();
+      node.userData.pointCloud = null;
+    }
     if (node.isMesh) {
       node.geometry.dispose();
       const mats = new Set([node.material, node.userData.origMaterial, node.userData.paletteMaterial]);
@@ -425,6 +642,9 @@ function disposePartObject(object3d) {
           sub?.dispose?.();
         }
       }
+    } else if (node.isPoints && !node.userData.isPointCloud) {
+      node.geometry.dispose();
+      node.material?.dispose?.();
     }
   });
 }
@@ -433,7 +653,7 @@ function reindexParts() {
   parts.forEach((p, idx) => {
     p.id = `part-${idx}`;
     p.object.userData.partId = p.id;
-    p.object.traverse(node => { if (node.isMesh) node.userData.partId = p.id; });
+    p.object.traverse(node => { if (node.isMesh || node.isPoints) node.userData.partId = p.id; });
   });
 }
 
@@ -534,7 +754,10 @@ function shortPartName(part) {
 }
 
 function childNodesOf(node) {
-  return node.children.filter(child => child.isMesh || child.children.length);
+  return node.children.filter(child => {
+    if (child.userData.isPointCloud || child.userData.isPointCloudMesh) return false;
+    return child.isMesh || child.children.length;
+  });
 }
 
 function nodeDisplayName(node, index) {
@@ -623,7 +846,7 @@ function buildTreeRow(part) {
 
   const icon = document.createElement("span");
   icon.className = "tree-icon";
-  icon.textContent = part.isSplat ? "✦" : "▦";
+  icon.textContent = part.isSplat ? "✦" : (part.isPointCloud ? "⁘" : "▦");
 
   const name = document.createElement("button");
   name.type = "button";
@@ -631,7 +854,9 @@ function buildTreeRow(part) {
   name.textContent = shortPartName(part);
   name.title = part.isSplat
     ? `${part.name} · ${part.splatCount.toLocaleString()} 高斯`
-    : `${part.name} · ${part.triangles.toLocaleString()} 三角面`;
+    : part.isPointCloud
+      ? `${part.name} · ${part.pointCount.toLocaleString()} 点`
+      : `${part.name} · ${part.triangles.toLocaleString()} 三角面`;
   name.addEventListener("click", () => selectPart(part.id));
 
   const vis = document.createElement("input");
@@ -800,7 +1025,9 @@ function renderPartProps() {
   infoEl.className = "prop-value";
   infoEl.textContent = part.isSplat
     ? `3DGS · ${part.splatCount.toLocaleString()} 高斯 · SH${part.shDegree}`
-    : `网格 · ${part.triangles.toLocaleString()} 三角面`;
+    : part.isPointCloud
+      ? `点云 · ${part.pointCount.toLocaleString()} 点${part.meshTriangles ? ` · 网格 ${part.meshTriangles.toLocaleString()} 面` : " · 未网格化"}`
+      : `网格 · ${part.triangles.toLocaleString()} 三角面`;
   addRow("类型", infoEl);
 
   const visBox = document.createElement("input");
@@ -839,13 +1066,23 @@ function renderPartProps() {
       part.color = color.value;
       part.object.traverse(node => {
         if (node.isMesh && node.userData.paletteMaterial) node.userData.paletteMaterial.color.set(color.value);
+        if (part.isPointCloud && node.isPoints && !node.userData.isPointCloud) {
+          node.material.vertexColors = false;
+          node.material.color.set(color.value);
+          node.material.needsUpdate = true;
+        }
+        if (part.isPointCloud && node.userData.isPointCloudMesh) {
+          node.material.vertexColors = false;
+          node.material.color.set(color.value);
+          node.material.needsUpdate = true;
+        }
       });
       markDirty();
     });
     addRow("颜色", color);
   }
 
-  if (!part.isSplat && imageFiles.size) {
+  if (!part.isSplat && !part.isPointCloud && imageFiles.size) {
     const texSelect = document.createElement("select");
     texSelect.className = "prop-select";
     const none = document.createElement("option");
@@ -980,22 +1217,33 @@ function applyPartOpacity(part, value) {
 function summarize() {
   if (emptyDropzone) emptyDropzone.hidden = parts.length > 0;
   if (statusDot) statusDot.classList.toggle("active", parts.length > 0);
-  if (!parts.length) {
-    setStatus("未加载模型");
-    const emptyPly = document.getElementById("export-ply");
-    if (emptyPly) emptyPly.disabled = true;
-    return;
+  const hasMesh = parts.some(part => (!part.isSplat && !part.isPointCloud) || (part.isPointCloud && part.pointMesh));
+  const hasPointCloud = parts.some(part => part.isPointCloud);
+  const hasSplat = parts.some(part => part.isSplat);
+  for (const id of ["export-glb", "export-gltf", "export-obj", "export-stl", "export-mesh-ply"]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = !hasMesh;
+  }
+  for (const id of ["export-xyz", "export-pcd", "export-pc-ply"]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = !(hasMesh || hasPointCloud);
   }
   const plyButton = document.getElementById("export-ply");
-  if (plyButton) plyButton.disabled = !parts.some(part => part.isSplat);
+  if (plyButton) plyButton.disabled = !hasSplat;
+  if (!parts.length) {
+    setStatus("未加载模型");
+    return;
+  }
   const box = new THREE.Box3();
   for (const part of parts) if (part.object.visible) box.expandByObject(part.object);
   const size = box.isEmpty() ? new THREE.Vector3() : box.getSize(new THREE.Vector3());
   const triangles = parts.reduce((sum, part) => sum + part.triangles, 0);
   const splats = parts.reduce((sum, part) => sum + part.splatCount, 0);
+  const points = parts.reduce((sum, part) => sum + (part.pointCount || 0), 0);
   const stats = [];
   stats.push(`${parts.length} 个模型/零件`);
   if (triangles > 0) stats.push(`${Math.round(triangles).toLocaleString()} 三角面`);
+  if (points > 0) stats.push(`${points.toLocaleString()} 点`);
   if (splats > 0) stats.push(`${splats.toLocaleString()} 高斯`);
   stats.push(`包围盒 ${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} mm`);
   setStatus(stats.join(" · "));
@@ -1148,10 +1396,14 @@ function pick(event) {
     -((event.clientY - rect.top) / rect.height) * 2 + 1,
   );
   raycaster.setFromCamera(pointerNdc, activeCam);
+  raycaster.params.Points = { threshold: Math.max(0.01, assemblyCache.span * 0.004) };
   const meshList = [];
   for (const part of parts) {
     if (!part.object.visible || part.isSplat) continue;
-    part.object.traverse(node => { if (node.isMesh) meshList.push(node); });
+    part.object.traverse(node => {
+      if (node.isMesh) meshList.push(node);
+      else if (node.isPoints && !node.userData.isPointCloud) meshList.push(node);
+    });
   }
   const hit = raycaster.intersectObjects(meshList, false)[0];
   if (hit) return { partId: hit.object.userData.partId, point: hit.point };
@@ -1361,10 +1613,29 @@ async function parseBuffer(name, buffer, resolveCompanion, imageCompanions = [])
       return splatCompositor.createProxyGroup(parseGaussianPly(buffer, header));
     }
     const g = plyLoader.parse(buffer);
+    if (header && !header.hasFaces) {
+      // 无 face 元素的 PLY 按纯点云处理
+      g.computeBoundingBox();
+      const mat = new THREE.PointsMaterial({
+        size: 1,
+        sizeAttenuation: true,
+        vertexColors: !!g.attributes.color,
+        color: 0x808080,
+      });
+      const points = new THREE.Points(g, mat);
+      points.userData.isPointCloudPart = true;
+      const grp = new THREE.Group();
+      grp.add(points);
+      grp.userData.isPointCloudPart = true;
+      return grp;
+    }
     g.computeVertexNormals();
     const grp = new THREE.Group();
     grp.add(new THREE.Mesh(g));
     return grp;
+  }
+  if (suffix === ".xyz" || suffix === ".pcd" || suffix === ".las" || suffix === ".pts" || suffix === ".asc") {
+    return pointCloudGroup(parsePointCloudBuffer(name, buffer));
   }
   if (suffix === ".splat") return splatCompositor.createProxyGroup(parseSplatFile(buffer));
   if (suffix === ".spz") return splatCompositor.createProxyGroup(await parseSpzFile(buffer));
@@ -1458,12 +1729,13 @@ async function addSource(name, buffer, resolveCompanion = null, imageCompanions 
   for (const [partName, object] of objectsFromGroup(group, name)) {
     if (registerPart(partName, object, name)) added += 1;
   }
-  if (!added) throw new Error(`${name} 中没有可用网格或高斯`);
+  if (!added) throw new Error(`${name} 中没有可用网格、点云或高斯`);
   syncDefaultExplodeMax();
   splatCompositor.syncParts(parts, selected);
   refreshUrdfJointsUi();
   refreshPartsList();
   applyTransforms();
+  applyDisplayMode();
   return added;
 }
 
@@ -1864,6 +2136,27 @@ document.getElementById("export-mesh-ply").addEventListener("click", async () =>
     toast(`导出失败：${err.message}`);
   }
 });
+document.getElementById("export-xyz").addEventListener("click", async () => {
+  try {
+    await saveBytes(exportXyz(parts), "xyz", "text/plain", "XYZ 点云");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+});
+document.getElementById("export-pcd").addEventListener("click", async () => {
+  try {
+    await saveBytes(exportPcdAscii(parts), "pcd", "text/plain", "PCD 点云");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+});
+document.getElementById("export-pc-ply").addEventListener("click", async () => {
+  try {
+    await saveBytes(exportPlyPointCloud(parts), "ply", "application/octet-stream", "点云 PLY");
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+});
 document.getElementById("export-ply").addEventListener("click", async () => {
   const splatPart = (selected && selected.isSplat ? selected : null) || parts.find(p => p.isSplat);
   if (!splatPart) { toast("当前场景没有 3DGS 模型，无法导出 PLY"); return; }
@@ -1902,11 +2195,9 @@ for (const panel of document.querySelectorAll(".menu-panel")) {
 }
 
 projToggle.addEventListener("click", () => toggleProjection());
-wireframeToggle.addEventListener("click", () => {
-  wireframeMode = !wireframeMode;
-  wireframeToggle.setAttribute("aria-pressed", String(wireframeMode));
-  for (const p of parts) applyMaterialModeToPart(p);
-  markDirty();
+displayModeSelect.addEventListener("change", () => {
+  displayMode = displayModeSelect.value;
+  applyDisplayMode();
 });
 gridToggle.addEventListener("click", () => {
   grid.visible = !grid.visible;
@@ -1939,7 +2230,7 @@ window.addEventListener("keydown", event => {
   if (k === "f") { event.preventDefault(); frameView(); }
   else if (k === "r") { event.preventDefault(); document.getElementById("reset-all").click(); }
   else if (k === "p") { event.preventDefault(); toggleProjection(); }
-  else if (k === "w") { event.preventDefault(); wireframeToggle.click(); }
+  else if (k === "w") { event.preventDefault(); cycleDisplayMode(); }
   else if (k === "g") { event.preventDefault(); gridToggle.click(); }
   else if (k === "d") { event.preventDefault(); measureToggle.click(); }
   else if (k === "m" && !moveToggle.disabled) { event.preventDefault(); moveToggle.click(); }

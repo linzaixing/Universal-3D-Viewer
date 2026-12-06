@@ -55,6 +55,7 @@ export function parsePlyHeader(buffer) {
   let initialW2c = null;
   const props = [];
   let inVertex = false;
+  let faceCount = 0;
   for (const line of lines) {
     const w = line.split(/\s+/);
     if (w[0] === "format") format = w[1];
@@ -66,6 +67,7 @@ export function parsePlyHeader(buffer) {
     } else if (w[0] === "element") {
       inVertex = w[1] === "vertex";
       if (inVertex) vertexCount = parseInt(w[2], 10);
+      else if (w[1] === "face") faceCount = parseInt(w[2], 10) || 1;
     } else if (w[0] === "property" && inVertex && w[1] !== "list") {
       props.push({ type: w[1], name: w[w.length - 1] });
     }
@@ -74,7 +76,7 @@ export function parsePlyHeader(buffer) {
   const need = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
     "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"];
   const isGaussian = vertexCount > 0 && need.every(n => propNames.includes(n));
-  return { endHeaderIdx, format, vertexCount, fov, initialNear, initialW2c, props, propNames, isGaussian };
+  return { endHeaderIdx, format, vertexCount, fov, initialNear, initialW2c, props, propNames, isGaussian, hasFaces: faceCount > 0 };
 }
 
 export function parseGaussianPly(buffer, header) {

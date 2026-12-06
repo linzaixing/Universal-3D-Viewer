@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Universal Model Viewer · 通用三维模型查看器</title>
+  <title>Universal 3D Viewer · 通用三维模型查看器</title>
   <style>
     :root {
       color-scheme: light;
@@ -417,6 +417,15 @@
     .menu-buttons { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px; }
     .menu-buttons button { border-color: var(--line-strong); background: var(--surface-subtle); }
     .menu-buttons button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal-soft); color: var(--teal-hover); }
+    .menu-group-label {
+      padding: 3px 9px 1px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .menu-group-label:not(:first-child) { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 6px; }
 
     /* 顶部提示与轻提示 */
     .topbar-note { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
@@ -953,14 +962,14 @@
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"><i data-lucide="box"></i></span>
         <span class="brand-text">
-          <strong>通用模型查看器</strong>
+          <strong>通用 3D 查看器</strong>
           <small>CAD · 3DGS · URDF · 本地离线引擎</small>
         </span>
       </div>
       <button id="open-button" class="open-button" type="button" title="选择本地文件添加到当前场景"><i data-lucide="folder-open" aria-hidden="true"></i>添加文件</button>
       <button id="open-folder" class="open-button ghost" type="button" title="选择整个文件夹，自动带上 OBJ 的 MTL 与贴图"><i data-lucide="folder" aria-hidden="true"></i>打开文件夹</button>
       <input id="folder-input" type="file" webkitdirectory multiple hidden>
-      <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf,.splat,.spz,.ksplat,.sog,.3mf,.fbx,.urdf,.step,.stp,.igs,.iges,.brep,.mtl,.png,.jpg,.jpeg,.webp" multiple hidden>
+      <input id="file-input" type="file" accept=".stl,.obj,.ply,.glb,.gltf,.splat,.spz,.ksplat,.sog,.3mf,.fbx,.urdf,.step,.stp,.igs,.iges,.brep,.xyz,.pcd,.las,.pts,.asc,.mtl,.png,.jpg,.jpeg,.webp" multiple hidden>
       <span class="topbar-note">拖拽文件到视口亦可加载 · 数据不出本机</span>
     </header>
     <div class="funcbar" role="toolbar" aria-label="功能栏">
@@ -1009,9 +1018,15 @@
           </label>
           <label class="menu-row" id="bg-color-row" hidden><span>颜色</span><input id="bg-color" type="color" value="#eef2f3" aria-label="自定义背景颜色"></label>
           <label class="menu-row"><span>环境光</span><input id="env-intensity" type="range" min="20" max="200" value="100" aria-label="环境光强度"></label>
+          <label class="menu-row"><span>显示</span>
+            <select id="display-mode" aria-label="显示模式" title="显示模式 (W)">
+              <option value="solid" selected>实体</option>
+              <option value="wireframe">线框</option>
+              <option value="points">点云</option>
+            </select>
+          </label>
           <div class="menu-row menu-buttons">
             <button id="proj-toggle" type="button" title="切换透视 / 正交投影 (P)" aria-pressed="false">透视</button>
-            <button id="wireframe-toggle" type="button" title="线框模式 (W)" aria-pressed="false">线框</button>
             <button id="grid-toggle" type="button" title="显示或隐藏参考网格 (G)" aria-pressed="true">网格</button>
             <button id="fit-view" type="button" title="适配视口 (F)">适配</button>
             <button id="toggle-help" type="button" title="显示或隐藏操作说明 (?)" aria-pressed="true">说明</button>
@@ -1043,12 +1058,18 @@
       </details>
       <details class="menu">
         <summary>导出</summary>
-        <div class="menu-panel">
+        <div class="menu-panel menu-panel-wide">
+          <span class="menu-group-label">网格</span>
           <button id="export-glb" type="button">GLB（场景）</button>
           <button id="export-gltf" type="button">glTF（单文件）</button>
           <button id="export-obj" type="button">OBJ + MTL（ZIP）</button>
           <button id="export-stl" type="button">STL（合并）</button>
           <button id="export-mesh-ply" type="button">PLY（网格）</button>
+          <span class="menu-group-label">点云</span>
+          <button id="export-xyz" type="button">XYZ（点云）</button>
+          <button id="export-pcd" type="button">PCD（点云）</button>
+          <button id="export-pc-ply" type="button">PLY（点云）</button>
+          <span class="menu-group-label">3DGS</span>
           <button id="export-ply" type="button">PLY（3DGS）</button>
         </div>
       </details>
@@ -1081,6 +1102,7 @@
             <span>.URDF</span>
             <span>.GLB</span>
             <span>.PLY (SH0-4)</span>
+            <span>.XYZ / .PCD / .LAS</span>
             <span>.SOG / .SPZ / .SPLAT</span>
           </div>
         </div>

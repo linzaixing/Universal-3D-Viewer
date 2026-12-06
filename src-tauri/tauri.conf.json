@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Universal Model Viewer",
+  "productName": "Universal 3D Viewer",
   "version": "1.3.0",
-  "identifier": "io.github.linzaixing.universalmodelviewer",
+  "identifier": "io.github.linzaixing.universal3dviewer",
   "build": {
     "frontendDist": "../dist"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Universal Model Viewer",
+        "title": "Universal 3D Viewer",
         "width": 1380,
         "height": 880,
         "minWidth": 820,

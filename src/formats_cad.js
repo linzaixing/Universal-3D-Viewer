@@ -868,7 +868,7 @@ export function exportMeshPartsToGlb(parts) {
   }
 
   const gltfJson = {
-    asset: { version: "2.0", generator: "UniversalModelViewer" },
+    asset: { version: "2.0", generator: "Universal3DViewer" },
     scene: 0,
     scenes: [{ nodes: nodes.map((_, i) => i) }],
     nodes,
