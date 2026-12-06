@@ -113,16 +113,33 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: src-tauri/tauri.conf.json
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve Release Tag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG}"
+
       - uses: actions/download-artifact@v4
         with:
           path: all-assets
           merge-multiple: true
 
-      - name: Publish GitHub Release (Desktop v1.1.0)
+      - name: Publish GitHub Release (Desktop ${{ steps.meta.outputs.tag }})
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.1.0' }}
-          name: Universal 3D Viewer Desktop (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.1.0' }})
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Universal 3D Viewer Desktop (${{ steps.meta.outputs.tag }})
           body: |
             Desktop builds for **Windows (WebView2)** and **Linux (WebKitGTK)**:
             - `Universal-3D-Viewer-windows-x64-setup.exe`: Windows NSIS 安装包（支持文件关联双击打开）
