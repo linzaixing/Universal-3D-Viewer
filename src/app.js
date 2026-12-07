@@ -2037,15 +2037,21 @@ async function loadPath(path, replace = true) {
     }
     const baseDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
     const resolveCompanion = async ref => {
-      const clean = ref.replace(/^package:\/\/[^/]+\//i, "");
-      const candidate = clean.startsWith("/") ? clean : `${baseDir}${clean}`;
-      const cUrl = resolvePath(candidate);
-      if (!cUrl) return null;
-      const res = await fetch(cUrl);
-      if (res.ok) return await res.arrayBuffer();
-      const baseOnly = `${baseDir}${clean.split("/").pop()}`;
-      const r2 = await fetch(resolvePath(baseOnly));
-      return r2.ok ? await r2.arrayBuffer() : null;
+      const clean = ref.replace(/^package:\/\/[^/]+\//i, "").replace(/^\.\//, "");
+      const relative = clean.replace(/^\/+/, "");
+      // URDF 常以 /meshes/... 这种包根路径引用资源，先按相对 URDF 目录解析，
+      // 再退回纯文件名和原始绝对路径。
+      const candidates = [];
+      if (relative) candidates.push(`${baseDir}${relative}`);
+      candidates.push(`${baseDir}${clean.split("/").pop()}`);
+      if (clean.startsWith("/")) candidates.push(clean);
+      for (const candidate of [...new Set(candidates)]) {
+        const cUrl = resolvePath(candidate);
+        if (!cUrl) continue;
+        const res = await fetch(cUrl);
+        if (res.ok) return await res.arrayBuffer();
+      }
+      return null;
     };
     const name = path.split("/").pop() || path;
     await addSource(name, await response.arrayBuffer(), resolveCompanion, [], generation);
@@ -2085,10 +2091,9 @@ document.getElementById("open-folder").addEventListener("click", () => {
   document.getElementById("folder-input").click();
 });
 const SAMPLE_MODELS = [
+  { id: "urdf", path: "asset/urdf/ur5_urdf/ur5.urdf" },
   { id: "glb", path: "asset/glb/Duck.glb" },
-  { id: "step", path: "asset/step/as1_pe_203.stp" },
-  { id: "urdf", path: "asset/urdf/fanuc_lrmate200id/fanuc_lrmate200id.urdf" },
-  { id: "splat", path: "asset/splat/nike.splat" },
+  { id: "sog", path: "asset/sog/skull.sog" },
 ];
 const sampleActions = document.getElementById("sample-actions");
 if (sampleActions && location.protocol !== "file:") {

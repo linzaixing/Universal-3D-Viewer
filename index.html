@@ -1122,10 +1122,9 @@
           <h3>拖放 3D 模型或 3DGS 点云到此处</h3>
           <p>纯本地 WebGL2 / WASM 离线解析，支持多模型叠加与装配检查</p>
           <div id="sample-actions" class="sample-actions" hidden>
-            <button type="button" data-sample="glb"><span>网格示例</span><small>Duck.glb · 118 KB</small></button>
-            <button type="button" data-sample="step"><span>CAD 示例</span><small>STEP · 136 KB</small></button>
-            <button type="button" data-sample="urdf"><span>六轴机械臂</span><small>URDF · 2.3 MB</small></button>
-            <button type="button" data-sample="splat"><span>3DGS 扫描</span><small>SPLAT · 8.3 MB</small></button>
+            <button type="button" data-sample="urdf"><span>UR5 机械臂</span><small>URDF · 0.3 MB</small></button>
+            <button type="button" data-sample="glb"><span>鸭子模型</span><small>Duck.glb · 118 KB</small></button>
+            <button type="button" data-sample="sog"><span>3DGS 扫描</span><small>skull.sog · 5.1 MB</small></button>
           </div>
           <div class="format-chips">
             <span>.STEP / .IGES</span>
@@ -41819,15 +41818,19 @@ self.onmessage = e => {
       }
       const baseDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
       const resolveCompanion = async (ref) => {
-        const clean = ref.replace(/^package:\/\/[^/]+\//i, "");
-        const candidate = clean.startsWith("/") ? clean : `${baseDir}${clean}`;
-        const cUrl = resolvePath(candidate);
-        if (!cUrl) return null;
-        const res = await fetch(cUrl);
-        if (res.ok) return await res.arrayBuffer();
-        const baseOnly = `${baseDir}${clean.split("/").pop()}`;
-        const r2 = await fetch(resolvePath(baseOnly));
-        return r2.ok ? await r2.arrayBuffer() : null;
+        const clean = ref.replace(/^package:\/\/[^/]+\//i, "").replace(/^\.\//, "");
+        const relative = clean.replace(/^\/+/, "");
+        const candidates = [];
+        if (relative) candidates.push(`${baseDir}${relative}`);
+        candidates.push(`${baseDir}${clean.split("/").pop()}`);
+        if (clean.startsWith("/")) candidates.push(clean);
+        for (const candidate of [...new Set(candidates)]) {
+          const cUrl = resolvePath(candidate);
+          if (!cUrl) continue;
+          const res = await fetch(cUrl);
+          if (res.ok) return await res.arrayBuffer();
+        }
+        return null;
       };
       const name = path.split("/").pop() || path;
       await addSource(name, await response.arrayBuffer(), resolveCompanion, [], generation);
@@ -41863,10 +41866,9 @@ self.onmessage = e => {
     document.getElementById("folder-input").click();
   });
   var SAMPLE_MODELS = [
+    { id: "urdf", path: "asset/urdf/ur5_urdf/ur5.urdf" },
     { id: "glb", path: "asset/glb/Duck.glb" },
-    { id: "step", path: "asset/step/as1_pe_203.stp" },
-    { id: "urdf", path: "asset/urdf/fanuc_lrmate200id/fanuc_lrmate200id.urdf" },
-    { id: "splat", path: "asset/splat/nike.splat" }
+    { id: "sog", path: "asset/sog/skull.sog" }
   ];
   var sampleActions = document.getElementById("sample-actions");
   if (sampleActions && location.protocol !== "file:") {
