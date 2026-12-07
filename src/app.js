@@ -32,10 +32,14 @@ import {
   exportXyz,
 } from "./exporters.js";
 import { buildPointMesh, parsePointCloudBuffer, pointCloudGroup } from "./pointcloud.js";
+import { collectDroppedFiles } from './file_drop.js';
 
 const PALETTE = ["#0b8888", "#e59b39", "#4c809f", "#bd7559", "#7c6bb0",
   "#5d9c59", "#c05661", "#64748b", "#2f8f83", "#a3702d"];
 const COMPANION_EXTS = new Set([".mtl", ".bin", ".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
+const MODEL_EXTS = new Set(['.stl', '.obj', '.ply', '.glb', '.gltf', '.3mf', '.fbx',
+  '.urdf', '.step', '.stp', '.igs', '.iges', '.brep', '.splat', '.spz', '.ksplat',
+  '.sog', '.xyz', '.pcd', '.las', '.pts', '.asc']);
 const stlLoader = new STLLoader();
 const plyLoader = new PLYLoader();
 const gltfLoader = new GLTFLoader();
@@ -225,6 +229,8 @@ function applySnapshot(snap) {
 }
 
 function undo() {
+  // Commit any pending field change before restoring history, so blur cannot reapply the old field value.
+  document.activeElement?.blur?.();
   if (!undoStack.length) return false;
   redoStack.push(captureSnapshot());
   applySnapshot(undoStack.pop());
@@ -233,6 +239,7 @@ function undo() {
 }
 
 function redo() {
+  document.activeElement?.blur?.();
   if (!redoStack.length) return false;
   undoStack.push(captureSnapshot());
   applySnapshot(redoStack.pop());
@@ -389,6 +396,7 @@ function applyDisplayMode() {
 }
 
 function cycleDisplayMode() {
+  if (!parts.some(part => !part.isSplat && (!part.isPointCloud || part.pointMesh))) return;
   const index = DISPLAY_MODE_ORDER.indexOf(displayMode);
   displayMode = DISPLAY_MODE_ORDER[(index + 1) % DISPLAY_MODE_ORDER.length];
   if (displayModeSelect) displayModeSelect.value = displayMode;
@@ -520,6 +528,7 @@ function syncPointCloudPart(part) {
   if (points) {
     points.visible = pointsMode || !mesh;
     const material = points.material;
+    material.clippingPlanes = renderer.localClippingEnabled ? clipPlanes : null;
     material.opacity = part.opacity;
     material.transparent = part.opacity < 1;
     material.depthWrite = part.opacity >= 1;
@@ -528,6 +537,7 @@ function syncPointCloudPart(part) {
   if (mesh) {
     mesh.visible = !pointsMode;
     const material = mesh.material;
+    material.clippingPlanes = renderer.localClippingEnabled ? clipPlanes : null;
     material.wireframe = displayMode === "wireframe";
     material.opacity = part.opacity;
     material.transparent = part.opacity < 1;
@@ -670,17 +680,7 @@ function removePart(idOrName) {
   splatCompositor.syncParts(parts, selected);
   refreshUrdfJointsUi();
   if (!parts.length) {
-    colorIndex = 0;
-    exactExplodeMm = 0;
-    explodeMaxMm = 50;
-    syncExplodeReadout();
-    moveMode = false;
-    moveToggle.setAttribute("aria-pressed", "false");
-    controls.enabled = true;
-    refreshPartsList();
-    selectPart(null);
-    summarize();
-    markDirty();
+    clearAllParts();
     return true;
   }
   refreshPartsList();
@@ -720,7 +720,7 @@ function refreshUrdfJointsUi() {
     slider.type = "range";
     slider.min = String(joint.lo);
     slider.max = String(joint.hi);
-    slider.step = "0.01";
+    slider.step = "any";
     slider.value = String(joint.value);
     slider.setAttribute("aria-label", `关节 ${joint.name}`);
     slider.addEventListener("input", () => {
@@ -1066,6 +1066,10 @@ function renderPartProps() {
       part.color = color.value;
       part.object.traverse(node => {
         if (node.isMesh && node.userData.paletteMaterial) node.userData.paletteMaterial.color.set(color.value);
+        if (node.isMesh && !part.isPointCloud) {
+          const materials = Array.isArray(node.material) ? node.material : [node.material];
+          for (const material of materials) material.color?.set(color.value);
+        }
         if (part.isPointCloud && node.isPoints && !node.userData.isPointCloud) {
           node.material.vertexColors = false;
           node.material.color.set(color.value);
@@ -1134,8 +1138,10 @@ function renderPartProps() {
     input.setAttribute("aria-label", `${axis.toUpperCase()} 偏移 (mm)`);
     input.title = `${axis.toUpperCase()} 偏移 (mm)`;
     input.addEventListener("change", () => {
+      const value = Number(input.value) || 0;
+      if (value === part.userOffset[axis]) return;
       pushUndoSnapshot(captureSnapshot());
-      part.userOffset[axis] = Number(input.value) || 0;
+      part.userOffset[axis] = value;
       applyTransforms();
     });
     const row = addRow(`偏移 ${axis.toUpperCase()}`, input);
@@ -1217,19 +1223,7 @@ function applyPartOpacity(part, value) {
 function summarize() {
   if (emptyDropzone) emptyDropzone.hidden = parts.length > 0;
   if (statusDot) statusDot.classList.toggle("active", parts.length > 0);
-  const hasMesh = parts.some(part => (!part.isSplat && !part.isPointCloud) || (part.isPointCloud && part.pointMesh));
-  const hasPointCloud = parts.some(part => part.isPointCloud);
-  const hasSplat = parts.some(part => part.isSplat);
-  for (const id of ["export-glb", "export-gltf", "export-obj", "export-stl", "export-mesh-ply"]) {
-    const button = document.getElementById(id);
-    if (button) button.disabled = !hasMesh;
-  }
-  for (const id of ["export-xyz", "export-pcd", "export-pc-ply"]) {
-    const button = document.getElementById(id);
-    if (button) button.disabled = !(hasMesh || hasPointCloud);
-  }
-  const plyButton = document.getElementById("export-ply");
-  if (plyButton) plyButton.disabled = !hasSplat;
+  updateCapabilitiesUi();
   if (!parts.length) {
     setStatus("未加载模型");
     return;
@@ -1247,6 +1241,44 @@ function summarize() {
   if (splats > 0) stats.push(`${splats.toLocaleString()} 高斯`);
   stats.push(`包围盒 ${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} mm`);
   setStatus(stats.join(" · "));
+}
+
+function updateCapabilitiesUi() {
+  const hasMesh = parts.some(p => !p.isSplat && (!p.isPointCloud || p.pointMesh));
+  const hasPoints = parts.some(p => !p.isSplat);
+  const hasSplat = parts.some(p => p.isSplat);
+  const capabilities = {
+    model: parts.length > 0,
+    selection: !!selected,
+    assembly: parts.length > 1,
+    mesh: hasMesh,
+    points: hasPoints,
+    splat: hasSplat,
+    measure: hasPoints,
+  };
+  for (const el of document.querySelectorAll('[data-capability]')) {
+    const supported = !!capabilities[el.dataset.capability];
+    el.hidden = !supported;
+    if ('disabled' in el) el.disabled = !supported;
+    if (!supported && el.tagName === 'DETAILS') el.open = false;
+  }
+  // Export capability depends on actual geometry, even when the display is in points mode.
+  for (const [ids, supported] of [
+    [["export-glb", "export-gltf", "export-obj", "export-stl", "export-mesh-ply"], hasMesh],
+    [["export-xyz", "export-pcd", "export-pc-ply"], hasPoints],
+    [["export-ply"], hasSplat],
+  ]) {
+    for (const id of ids) {
+      const button = document.getElementById(id);
+      button.hidden = !supported;
+      button.disabled = !supported;
+    }
+  }
+  if (!hasMesh && displayMode !== 'solid') {
+    displayMode = 'solid';
+    displayModeSelect.value = 'solid';
+    applyDisplayMode();
+  }
 }
 
 function selectPart(id) {
@@ -1275,15 +1307,75 @@ function selectPart(id) {
   refreshPartsTreeSelection();
   renderPartProps();
   moveToggle.disabled = !selected;
+  updateCapabilitiesUi();
 }
 
+let loadGeneration = 0;
+
 function clearAllParts() {
+  loadGeneration += 1;
+  document.body.dataset.viewerReady = "false";
+  dragging = null;
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = 0;
+  isInteracting = false;
+  controls.enabled = true;
+  // Drain OrbitControls damping before framing the next model.
+  controls.enableDamping = false;
+  controls.update();
+  controls.enableDamping = true;
   for (const part of parts) disposePartObject(part.object);
   parts.length = 0;
   colorIndex = 0;
   selected = null;
   exactExplodeMm = 0;
   explodeMaxMm = 50;
+  explodeModeSelect.value = 'radial-prop';
+  explodeSnapBeforeDrag = null;
+  collapsedSources.clear();
+  imageFiles.clear();
+  for (const tex of textureCache.values()) tex.dispose();
+  textureCache.clear();
+  displayMode = 'solid';
+  displayModeSelect.value = 'solid';
+  materialModeSelect.value = 'original';
+  measureMode = false;
+  measureToggle.setAttribute('aria-pressed', 'false');
+  clipToggle.setAttribute('aria-pressed', 'false');
+  clipControls.hidden = true;
+  for (const axis of ['x', 'y', 'z']) {
+    document.getElementById(`clip-${axis}min`).value = '0';
+    document.getElementById(`clip-${axis}max`).value = '100';
+  }
+  renderer.localClippingEnabled = false;
+  splatCompositor.clipActive = false;
+  perspCam.fov = 40;
+  perspCam.zoom = 1;
+  orthoCam.zoom = 1;
+  isOrtho = false;
+  activeCam = perspCam;
+  controls.object = activeCam;
+  projToggle.textContent = '透视';
+  projToggle.setAttribute('aria-pressed', 'false');
+  bgModeSelect.value = 'gradient';
+  bgColorInput.value = '#eef2f3';
+  envRange.value = '100';
+  applyBackground();
+  applyEnvIntensity();
+  grid.visible = true;
+  gridToggle.setAttribute('aria-pressed', 'true');
+  document.getElementById('viewport-hint').hidden = false;
+  document.getElementById('toggle-help').setAttribute('aria-pressed', 'true');
+  renderer.domElement.style.cursor = '';
+  viewerArea?.classList.remove('drag-active');
+  clearTimeout(toastTimer);
+  toastEl.hidden = true;
+  toastEl.classList.remove('show');
+  toastEl.textContent = '';
+  for (const menu of document.querySelectorAll('.menu')) menu.open = false;
+  loadState.hidden = true;
+  loadState.textContent = '';
+  loadState.title = '';
   syncExplodeReadout();
   rebuildAssemblyCache();
   splatCompositor.syncParts(parts, null);
@@ -1299,6 +1391,7 @@ function clearAllParts() {
   refreshPartsList();
   selectPart(null);
   summarize();
+  frameView();
   markDirty();
 }
 
@@ -1720,8 +1813,12 @@ function objectsFromGroup(group, fallbackName) {
   return meshes.map((mesh, index) => [`${fallbackName} · ${mesh.name || index + 1}`, mesh]);
 }
 
-async function addSource(name, buffer, resolveCompanion = null, imageCompanions = []) {
+async function addSource(name, buffer, resolveCompanion = null, imageCompanions = [], generation = loadGeneration) {
   const group = await parseBuffer(name, buffer, resolveCompanion, imageCompanions);
+  if (generation !== loadGeneration) {
+    disposePartObject(group);
+    return 0;
+  }
   if (group.userData?.textureWarnings?.length) {
     toast(`贴图提示：${group.userData.textureWarnings[0]}`);
   }
@@ -1740,14 +1837,12 @@ async function addSource(name, buffer, resolveCompanion = null, imageCompanions 
 }
 
 async function loadFiles(files) {
+  const fileList = [...files];
+  if (!fileList.length) return;
+  clearAllParts();
+  const generation = loadGeneration;
   loadState.hidden = false;
   try {
-    const fileList = [...files];
-    // 新模型直接替换旧模型，避免多份模型叠加
-    if (parts.length) clearAllParts();
-    imageFiles.clear();
-    textureCache.forEach(tex => tex.dispose?.());
-    textureCache.clear();
     const companionMap = new Map();
     for (const f of fileList) {
       companionMap.set(f.name.toLowerCase(), f);
@@ -1760,7 +1855,9 @@ async function loadFiles(files) {
         .replace(/^(\.\/)+/, "")
         .toLowerCase();
       const base = clean.split("/").pop();
-      const match = companionMap.get(clean) || companionMap.get(base);
+      const match = companionMap.get(clean)
+        || [...companionMap].find(([key]) => key.endsWith(`/${clean}`))?.[1]
+        || companionMap.get(base);
       return match ? await match.arrayBuffer() : null;
     };
     const imageCompanions = fileList
@@ -1772,10 +1869,22 @@ async function loadFiles(files) {
         if (!imageFiles.has(key)) imageFiles.set(key, file);
       }
     }
-    const primaries = fileList.filter(f => !COMPANION_EXTS.has(suffixOf(f.name)));
-    const targets = primaries.length ? primaries : fileList;
+    const primaries = fileList.filter(f => MODEL_EXTS.has(suffixOf(f.name)));
+    const robotMeshes = new Set();
+    for (const file of primaries.filter(f => suffixOf(f.name) === '.urdf')) {
+      const doc = new DOMParser().parseFromString(await file.text(), 'application/xml');
+      for (const mesh of doc.querySelectorAll('mesh[filename]')) {
+        robotMeshes.add(mesh.getAttribute('filename').replace(/\\/g, '/').split('/').pop().toLowerCase());
+      }
+    }
+    // Robot visual/collision resources belong to the URDF; do not also add them as independent models.
+    const targets = primaries.length
+      ? primaries.filter(f => suffixOf(f.name) === '.urdf' || !robotMeshes.has(f.name.toLowerCase()))
+      : fileList.filter(f => !COMPANION_EXTS.has(suffixOf(f.name)));
+    if (!targets.length) throw new Error('请选择模型文件或包含模型的文件夹');
     const missing = [];
     for (const file of targets) {
+      if (generation !== loadGeneration) return;
       const suffix = suffixOf(file.name);
       if (suffix === ".obj") {
         const head = await file.slice(0, 8192).text();
@@ -1802,9 +1911,11 @@ async function loadFiles(files) {
       }
     }
     for (const file of targets) {
+      if (generation !== loadGeneration) return;
       loadState.textContent = `正在解析 ${file.name}…`;
-      await addSource(file.name, await file.arrayBuffer(), resolveCompanion, imageCompanions);
+      await addSource(file.name, await file.arrayBuffer(), resolveCompanion, imageCompanions, generation);
     }
+    if (generation !== loadGeneration) return;
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
     document.body.dataset.viewerReady = "true";
@@ -1813,6 +1924,7 @@ async function loadFiles(files) {
       toast(`贴图/材质可能缺失：${missing[0]}${missing.length > 1 ? ` 等 ${missing.length} 项` : ""}；可改用“打开文件夹”整包载入`);
     }
   } catch (error) {
+    if (generation !== loadGeneration) return;
     console.error(error);
     const message = `加载失败：${error.message || error}（点击关闭）`;
     loadState.hidden = false;
@@ -1844,10 +1956,13 @@ function resolvePath(path) {
   return trimmed;
 }
 
-async function loadPath(path) {
+async function loadPath(path, replace = true) {
   const trimmed = path.trim();
+  if (!trimmed) return;
   const tauriInvoke = getTauriInvoke();
   if (tauriInvoke && trimmed && !/^https?:\/\//.test(trimmed)) {
+    if (replace) clearAllParts();
+    const generation = loadGeneration;
     loadState.hidden = false;
     loadState.textContent = `正在读取 ${trimmed}…`;
     try {
@@ -1870,12 +1985,14 @@ async function loadPath(path) {
         return null;
       };
       const name = (lastSep >= 0 ? trimmed.slice(lastSep + 1) : trimmed) || trimmed;
-      await addSource(name, mainBuf, resolveCompanion);
+      await addSource(name, mainBuf, resolveCompanion, [], generation);
+      if (generation !== loadGeneration) return;
       frameView();
       selectPart(parts[parts.length - 1]?.id ?? null);
       document.body.dataset.viewerReady = "true";
       loadState.hidden = true;
     } catch (error) {
+      if (generation !== loadGeneration) return;
       console.error(error);
       loadState.textContent = `加载失败：${error.message || error}`;
     }
@@ -1892,6 +2009,8 @@ async function loadPath(path) {
     setStatus("file:// 不支持路径加载；见覆盖提示，或改用“添加文件”。");
     return;
   }
+  if (replace) clearAllParts();
+  const generation = loadGeneration;
   loadState.hidden = false;
   loadState.textContent = `正在读取 ${path}…`;
   try {
@@ -1915,12 +2034,14 @@ async function loadPath(path) {
       return r2.ok ? await r2.arrayBuffer() : null;
     };
     const name = path.split("/").pop() || path;
-    await addSource(name, await response.arrayBuffer(), resolveCompanion);
+    await addSource(name, await response.arrayBuffer(), resolveCompanion, [], generation);
+    if (generation !== loadGeneration) return;
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
     document.body.dataset.viewerReady = "true";
     loadState.hidden = true;
   } catch (error) {
+    if (generation !== loadGeneration) return;
     console.error(error);
     loadState.textContent = `加载失败：${error.message}`;
   }
@@ -1963,10 +2084,24 @@ window.addEventListener("dragover", event => {
 window.addEventListener("dragleave", event => {
   if (!event.relatedTarget) viewerArea?.classList.remove("drag-active");
 });
-window.addEventListener("drop", event => {
+window.addEventListener("drop", async event => {
   event.preventDefault();
   viewerArea?.classList.remove("drag-active");
-  if (event.dataTransfer?.files?.length) loadFiles([...event.dataTransfer.files]);
+  if (!event.dataTransfer?.files?.length && !event.dataTransfer?.items?.length) return;
+  clearAllParts();
+  const generation = loadGeneration;
+  loadState.hidden = false;
+  loadState.textContent = '正在读取拖入的文件和目录…';
+  try {
+    const files = await collectDroppedFiles(event.dataTransfer);
+    if (generation !== loadGeneration) return;
+    if (!files.length) throw new Error('目录中没有可读取的文件');
+    await loadFiles(files);
+  } catch (error) {
+    if (generation !== loadGeneration) return;
+    loadState.hidden = false;
+    loadState.textContent = `加载失败：${error.message || error}（点击关闭）`;
+  }
 });
 
 let explodeSnapBeforeDrag = null;
@@ -2054,6 +2189,7 @@ for (const id of ["clip-xmin", "clip-xmax", "clip-ymin", "clip-ymax", "clip-zmin
   document.getElementById(id).addEventListener("input", updateClipPlanes);
 }
 measureToggle.addEventListener("click", () => {
+  if (!parts.some(part => !part.isSplat)) return;
   measureMode = !measureMode;
   if (measureMode && moveMode) moveToggle.click();
   if (!measureMode) clearMeasurements();
@@ -2196,6 +2332,7 @@ for (const panel of document.querySelectorAll(".menu-panel")) {
 
 projToggle.addEventListener("click", () => toggleProjection());
 displayModeSelect.addEventListener("change", () => {
+  if (!parts.some(part => !part.isSplat && (!part.isPointCloud || part.pointMesh))) return;
   displayMode = displayModeSelect.value;
   applyDisplayMode();
 });
@@ -2407,12 +2544,13 @@ window.viewerDebug = {
   },
 };
 if (window.lucide) window.lucide.createIcons();
+updateCapabilitiesUi();
 
 const tauriInvoke = getTauriInvoke();
 if (tauriInvoke) {
   tauriInvoke("get_launch_files").then(async files => {
     if (Array.isArray(files) && files.length) {
-      for (const f of files) await loadPath(f);
+      for (let i = 0; i < files.length; i++) await loadPath(files[i], i === 0);
     }
   }).catch(() => {});
 }

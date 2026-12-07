@@ -67,7 +67,7 @@ export function parsePlyHeader(buffer) {
     } else if (w[0] === "element") {
       inVertex = w[1] === "vertex";
       if (inVertex) vertexCount = parseInt(w[2], 10);
-      else if (w[1] === "face") faceCount = parseInt(w[2], 10) || 1;
+      else if (w[1] === "face") faceCount = parseInt(w[2], 10) || 0;
     } else if (w[0] === "property" && inVertex && w[1] !== "list") {
       props.push({ type: w[1], name: w[w.length - 1] });
     }

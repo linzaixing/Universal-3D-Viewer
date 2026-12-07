@@ -564,6 +564,10 @@ export async function parseUrdfFile(buffer, resolveCompanion) {
   const root = new THREE.Group();
   // URDF uses +Z up; rotate -90 deg around X so robot stands upright in Three.js (+Y up)
   root.rotation.x = -Math.PI / 2;
+  // URDF geometry and joint origins are metres; this viewer's measurement/offset units are mm.
+  root.scale.setScalar(1000);
+  const namedMaterials = new Map();
+  doc.querySelectorAll('robot > material[name]').forEach(el => namedMaterials.set(el.getAttribute('name'), el));
   const jointControls = [];
 
   async function loadVisualMesh(visualEl, linkName) {
@@ -592,8 +596,7 @@ export async function parseUrdfFile(buffer, resolveCompanion) {
         }
       }
       if (!meshObj) {
-        // Placeholder tiny marker when mesh asset wasn't provided alongside URDF
-        meshObj = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, 0.02));
+        throw new Error(`URDF 缺少或不支持网格资源 ${filename}；请用“打开文件夹”选择完整机器人资源目录`);
       }
       const sc = parseUrdfVec(meshRef.getAttribute("scale"), [1, 1, 1]);
       meshObj.scale.multiply(new THREE.Vector3(sc[0], sc[1], sc[2]));
@@ -612,7 +615,9 @@ export async function parseUrdfFile(buffer, resolveCompanion) {
     }
     if (!meshObj) return null;
 
-    const rgbaEl = visualEl.querySelector("material > color");
+    const materialEl = visualEl.querySelector(':scope > material');
+    const rgbaEl = materialEl?.querySelector('color')
+      || namedMaterials.get(materialEl?.getAttribute('name'))?.querySelector('color');
     const rgba = rgbaEl ? rgbaEl.getAttribute("rgba")?.trim().split(/\s+/).map(Number) : null;
     if (rgba && rgba.length >= 3 && rgba.every(Number.isFinite)) {
       const mat = new THREE.MeshStandardMaterial({

@@ -18,7 +18,8 @@ ALLOWED_SUFFIXES = {
     ".splat", ".spz", ".ksplat", ".sog",
     ".3mf", ".fbx", ".urdf",
     ".step", ".stp", ".igs", ".iges", ".brep",
-    ".png", ".jpg", ".jpeg", ".webp",
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".bin",
+    ".xyz", ".pcd", ".las", ".pts", ".asc",
 }
 
 

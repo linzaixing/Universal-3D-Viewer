@@ -19,7 +19,44 @@
   - 贴图加载：OBJ 需与 `.mtl`、贴图一起选择；可点“打开文件夹”整包载入，缺失伴随文件时会提示具体文件名。单文件 glTF 的外部 `.bin` 与贴图也会按文件名自动匹配。
 - **界面布局**：顶部为文件入口与功能栏（爆炸、编辑、显示、测量、剖切、视角、导出，其中四组收纳为下拉菜单），左侧固定为模型结构与零件属性，右侧为三维视口。
 
+### 加载和功能自动适配
+
+- 选择文件、打开文件夹、拖放或通过本地路径加载新模型时，自动替换旧场景，并重置视角、透视/正交、缩放、背景、灯光、显示模式、材质、爆炸距离与方向、移动/测量/剖切、树折叠和撤销记录。一次选择多个模型仍作为同一个新场景加载。
+- 功能栏只显示当前模型可用的操作：3DGS 场景隐藏网格/线框、网格材质/灯光、基于表面的测距及非高斯导出；保留视角、剖切、移动和 3DGS PLY 导出。
+- 普通点云仅在确实生成了网格后提供实体、线框和网格导出；大点云或无法网格化的稀疏点云保留原始点显示及点云导出。单零件隐藏无效的爆炸入口。
+- URDF 按米制定义载入，查看器统一换算为毫米；缺失网格时明确指出资源文件，避免用小方块冒充完整机器人。
+
 ## 样张模型（`models/`）
+
+### 推荐：新采集的高质量样张
+
+优先使用 `models/high_quality/`。新样张的下载地址、字节数、SHA-256 和格式转换说明见 [sources.json](models/high_quality/sources.json)。
+
+| 样张 | 路径 | 来源与说明 |
+| --- | --- | --- |
+| **FANUC LR Mate 200iD 六轴机械臂** | `models/high_quality/urdf/fanuc_lrmate200id/` | ROS-Industrial，BSD；完整六关节运动链、7 份视觉 STL 和 7 份碰撞 STL，保留原始网格与运动学参数 |
+| Avocado 带贴图 GLB | `models/high_quality/glb/Avocado.glb` | Khronos / Microsoft，CC0；原始 PBR 贴图 |
+| BoomBox 带贴图 GLB | `models/high_quality/glb/BoomBox.glb` | Khronos / Microsoft，CC0；包含法线、金属粗糙度及发光贴图 |
+| BoomBox 外部资源 glTF | `models/high_quality/gltf/BoomBox/` | 原始 glTF、BIN 及四张贴图，完整资源包 |
+| Avocado OBJ + MTL + 贴图 | `models/high_quality/obj/Avocado/` | 从同源 GLB 转换，保留原始 UV、法线与基础颜色贴图；完整 PBR 仍在 GLB 中 |
+| Avocado STL / 网格 PLY | `models/high_quality/stl/Avocado.stl`、`models/high_quality/ply/Avocado.ply` | 同源模型格式转换，保留拓扑；STL 不含颜色 |
+| 高精度兔子网格 | `models/high_quality/ply/BunnyMesh.ply` | Open3D 参考数据集，原始文件及官方 MD5 校验 |
+| 鹰扫描点云 | `models/high_quality/ply/EaglePointCloud.ply` | Open3D 参考数据集，原始文件及官方 MD5 校验 |
+| KUKA KR600 机械臂 CAD | `models/high_quality/step/KR600_R2830-4.stp` | pythonocc-demos 的完整 STEP 工程样张；静态 CAD，不含 URDF 关节 |
+| 双缸发动机装配 | `models/high_quality/glb/2CylinderEngine.glb` | pythonocc-demos 多零件装配样张，用于模型树与爆炸图 |
+| 公寓 3DGS | `models/high_quality/sog/apartment.sog` | PlayCanvas / Stephane Agullo，CC-BY-4.0；随附原作者与许可证说明 |
+
+**机械臂使用方法**：将 `fanuc_lrmate200id` 整个目录拖入视口，或点击“打开文件夹”选择该目录；不要只选其中的 URDF。目录拖放会递归读取子目录并保留相对路径，视觉/碰撞网格作为 URDF 的依赖加载，许可证和 Xacro 等说明文件不会被当成模型。加载后左侧显示六个关节滑杆，拖动即可操作机械臂。
+
+![六轴机械臂加载效果](screenshots/fanuc-six-axis.png)
+
+重新下载及生成推荐样张：
+
+```bash
+python3 tools/fetch_sample_models.py
+```
+
+下列既有样张继续保留用于兼容性回归。它们与推荐样张分别记录来源；Open3D 数据集按其原始来源的使用条款使用。
 
 `models/` 下按格式各放一份来自开源仓库或公开平台的样张，用于本地回归验证；均可直接拖入视口（OBJ / glTF / URDF 请用“打开文件夹”带上伴随文件）。
 
@@ -53,6 +90,7 @@
 python3 build_standalone.py          # 打包生成自包含单文件 index.html
 python3 serve.py --port 8788         # 可选：启动支持路径加载的本地回环服务
 python3 -m unittest tests.test_universal_viewer -v
+python3 -m unittest tests.test_model_session -v  # 状态重置、能力隐藏、六轴机械臂与新样张
 ```
 
 技术栈：Three.js 0.185.1（vendored）、occt-import-js（WASM）、WebGL2 GLSL3 3DGS 渲染管线 + Web Worker 异步基数排序、esbuild 打包、Lucide 图标；测试使用 Playwright + Chromium 端到端验证。

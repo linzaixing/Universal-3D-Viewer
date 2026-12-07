@@ -974,6 +974,7 @@
     </header>
     <div class="funcbar" role="toolbar" aria-label="功能栏">
       <div class="func-group">
+        <span data-capability="assembly" style="display: inline-flex; align-items: center; gap: 8px;">
         <span class="func-label">爆炸</span>
         <input id="explode-slider" type="range" min="0" max="100" step="1" value="0" aria-label="爆炸比例">
         <output id="explode-output" for="explode-slider">0%</output>
@@ -984,9 +985,10 @@
           <option value="y">沿 Y 轴</option>
           <option value="z">沿 Z 轴</option>
         </select>
-        <button id="move-toggle" class="toggle-button" type="button" aria-pressed="false" disabled title="在视口中拖动选中零件"><i data-lucide="move-3d" aria-hidden="true"></i>移动</button>
+        </span>
+        <button id="move-toggle" data-capability="selection" class="toggle-button" type="button" aria-pressed="false" disabled title="在视口中拖动选中零件"><i data-lucide="move-3d" aria-hidden="true"></i>移动</button>
       </div>
-      <details class="menu">
+      <details class="menu" data-capability="model">
         <summary>编辑</summary>
         <div class="menu-panel">
           <button id="undo-btn" type="button" disabled>撤销 <kbd>Ctrl+Z</kbd></button>
@@ -1000,7 +1002,7 @@
       <details class="menu">
         <summary>显示</summary>
         <div class="menu-panel menu-panel-wide">
-          <label class="menu-row"><span>材质</span>
+          <label class="menu-row" data-capability="mesh"><span>材质</span>
             <select id="material-mode">
               <option value="original" selected>原材质 / 贴图</option>
               <option value="palette">零件色板着色</option>
@@ -1017,8 +1019,8 @@
             </select>
           </label>
           <label class="menu-row" id="bg-color-row" hidden><span>颜色</span><input id="bg-color" type="color" value="#eef2f3" aria-label="自定义背景颜色"></label>
-          <label class="menu-row"><span>环境光</span><input id="env-intensity" type="range" min="20" max="200" value="100" aria-label="环境光强度"></label>
-          <label class="menu-row"><span>显示</span>
+          <label class="menu-row" data-capability="mesh"><span>环境光</span><input id="env-intensity" type="range" min="20" max="200" value="100" aria-label="环境光强度"></label>
+          <label class="menu-row" data-capability="mesh"><span>显示</span>
             <select id="display-mode" aria-label="显示模式" title="显示模式 (W)">
               <option value="solid" selected>实体</option>
               <option value="wireframe">线框</option>
@@ -1033,11 +1035,11 @@
           </div>
         </div>
       </details>
-      <div class="func-group">
+      <div class="func-group" data-capability="measure">
         <button id="measure-toggle" class="toggle-button" type="button" title="两点测距 / 三点测角 (D)" aria-pressed="false"><i data-lucide="ruler" aria-hidden="true"></i>测距</button>
         <div id="measure-output" class="sh-pipeline-badge" hidden></div>
       </div>
-      <div class="func-group">
+      <div class="func-group" data-capability="model">
         <button id="clip-toggle" class="toggle-button" type="button" aria-pressed="false">剖切</button>
         <div id="clip-controls" class="clip-grid" hidden>
           <div class="clip-row"><span>X</span><input id="clip-xmin" type="range" min="0" max="100" value="0" aria-label="X 最小剖切"><input id="clip-xmax" type="range" min="0" max="100" value="100" aria-label="X 最大剖切"></div>
@@ -1056,20 +1058,20 @@
           <button type="button" data-view="top">顶视 <kbd>5</kbd></button>
         </div>
       </details>
-      <details class="menu">
+      <details class="menu" data-capability="model">
         <summary>导出</summary>
         <div class="menu-panel menu-panel-wide">
-          <span class="menu-group-label">网格</span>
+          <span class="menu-group-label" data-capability="mesh">网格</span>
           <button id="export-glb" type="button">GLB（场景）</button>
           <button id="export-gltf" type="button">glTF（单文件）</button>
           <button id="export-obj" type="button">OBJ + MTL（ZIP）</button>
           <button id="export-stl" type="button">STL（合并）</button>
           <button id="export-mesh-ply" type="button">PLY（网格）</button>
-          <span class="menu-group-label">点云</span>
+          <span class="menu-group-label" data-capability="points">点云</span>
           <button id="export-xyz" type="button">XYZ（点云）</button>
           <button id="export-pcd" type="button">PCD（点云）</button>
           <button id="export-pc-ply" type="button">PLY（点云）</button>
-          <span class="menu-group-label">3DGS</span>
+          <span class="menu-group-label" data-capability="splat">3DGS</span>
           <button id="export-ply" type="button">PLY（3DGS）</button>
         </div>
       </details>
@@ -1108,7 +1110,7 @@
         </div>
         <canvas id="axis-gizmo" width="156" height="156" title="点击切换到等轴视角"></canvas>
         <div id="viewport-hint" class="viewport-hint" role="note" aria-label="操作说明">
-          左键旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>P</kbd> 正交 · <kbd>1-5</kbd> 视角 · <kbd>D</kbd> 测距 · <kbd>M</kbd> 移动 · <kbd>Ctrl+Z</kbd> 撤销
+          左键旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>P</kbd> 正交 · <kbd>1-5</kbd> 视角 <span data-capability="mesh">· <kbd>W</kbd> 显示模式</span> <span data-capability="measure">· <kbd>D</kbd> 测距</span> · <kbd>M</kbd> 移动 · <kbd>Ctrl+Z</kbd> 撤销
         </div>
         <div id="load-state" class="load-state" hidden></div>
       </section>

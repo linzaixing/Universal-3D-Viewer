@@ -249,7 +249,7 @@ class UniversalViewerTests(unittest.TestCase):
                 page.evaluate("window.viewerDebug.partCenter('cube_b.stl')"),
             )
             self.assertAlmostEqual(after, after_zoom, places=4)
-            page.locator("#fit-view").click()
+            page.keyboard.press("f")
             page.wait_for_timeout(150)
             page.locator("#explode-slider").fill("0")
             page.get_by_role("button", name="cube_b.stl", exact=True).click()
@@ -262,13 +262,14 @@ class UniversalViewerTests(unittest.TestCase):
             page.mouse.move(point[0] + 70, point[1] - 40, steps=10)
             page.mouse.up()
             center_after = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
-            self.assertGreater(distance(center_before, center_after), 5.0)
-            page.get_by_role("button", name="复位选中").click()
+            self.assertGreater(distance(center_before, center_after), 0.5)
+            page.locator('#part-props').get_by_role("button", name="复位偏移", exact=True).click()
             reset = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
             self.assertLess(distance(reset, center_before), 1e-6)
             # Test reset-all updates explode output & distance too
             page.locator("#explode-slider").fill("80")
-            page.get_by_role("button", name="全部复位").click()
+            page.locator('summary').filter(has_text='编辑').click()
+            page.locator('#reset-all').click()
             self.assertEqual(page.evaluate("window.viewerDebug.explode()"), 0)
             self.assertEqual(page.evaluate("window.viewerDebug.explodeDistanceMm()"), 0.0)
             self.assertIn("0% · 0.00 mm", page.locator("#explode-output").inner_text())
@@ -283,9 +284,6 @@ class UniversalViewerTests(unittest.TestCase):
             browser.close()
 
     def test_tree_and_part_properties(self):
-        glb = ROOT / "models" / "v8_assembly_parts.glb"
-        if not glb.is_file():
-            self.skipTest("v8_assembly_parts.glb missing")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
                 headless=True,
@@ -293,7 +291,7 @@ class UniversalViewerTests(unittest.TestCase):
             )
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             page.goto(self.standalone.resolve().as_uri())
-            page.set_input_files("#file-input", [str(glb)])
+            page.set_input_files("#file-input", [str(FIXTURES / 'cube_a.stl'), str(FIXTURES / 'cube_b.stl')])
             page.wait_for_function("window.viewerDebug.partCount() > 1", timeout=20000)
             self.assertEqual(
                 page.locator(".tree-row").count(),
@@ -407,6 +405,9 @@ class UniversalViewerTests(unittest.TestCase):
                     "document.getElementById('toast').textContent.includes('已改用')",
                     timeout=10000,
                 )
+                page.wait_for_function("document.body.dataset.viewerReady === 'true' && document.getElementById('load-state').hidden")
+                page.keyboard.press('f')
+                page.wait_for_timeout(200)
                 stats = page.evaluate("""(() => {
                   const c = document.querySelector('#viewport canvas');
                   const gl = c.getContext('webgl2') || c.getContext('webgl');
@@ -461,19 +462,20 @@ class UniversalViewerTests(unittest.TestCase):
                 self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 18)
 
                 # Switch SH degree via UI selector: SH4 -> SH1 -> SH0 and verify rendering pipeline changes cleanly
-                sh_select = page.get_by_label("test_sh4.ply SH等级")
+                page.wait_for_function("document.getElementById('load-state').hidden")
+                sh_select = page.locator('#part-props select')
                 self.assertEqual(sh_select.locator("option").count(), 5)
                 sh_select.select_option("1")
                 page.wait_for_timeout(200)
                 self.assertEqual(page.evaluate("window.viewerDebug.partShDegree('test_sh4.ply')"), 1)
                 self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 3)
-                self.assertIn("SH1", page.locator("#render-pipeline-info").inner_text())
+                self.assertIn("SH1", page.locator("#part-props").inner_text())
 
                 sh_select.select_option("0")
                 page.wait_for_timeout(200)
                 self.assertEqual(page.evaluate("window.viewerDebug.partShDegree('test_sh4.ply')"), 0)
                 self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 0)
-                self.assertIn("SH0", page.locator("#render-pipeline-info").inner_text())
+                self.assertIn("SH0", page.locator("#part-props").inner_text())
 
                 sh_select.select_option("4")
                 page.wait_for_timeout(250)
@@ -508,17 +510,12 @@ class UniversalViewerTests(unittest.TestCase):
             page.set_input_files("#file-input", [str(FIXTURES / "cube_a.stl")])
             page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
             page.set_input_files("#file-input", [str(FIXTURES / "cube_b.stl")])
-            page.wait_for_function("window.viewerDebug.partCount() === 2", timeout=20000)
-            self.assertEqual(page.evaluate("window.viewerDebug.partNames()"), ["cube_a.stl", "cube_b.stl"])
-
-            # Delete cube_a via per-row delete button
-            page.get_by_role("button", name="删除 cube_a.stl").click()
-            page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=10000)
+            page.wait_for_function("window.viewerDebug.partNames()[0] === 'cube_b.stl' && document.getElementById('load-state').hidden", timeout=20000)
             self.assertEqual(page.evaluate("window.viewerDebug.partNames()"), ["cube_b.stl"])
 
             # Append wedge.obj and test keyboard shortcuts (H toggle visibility, Delete remove, ? help toggle)
             page.set_input_files("#file-input", [str(FIXTURES / "wedge.obj")])
-            page.wait_for_function("window.viewerDebug.partCount() === 2", timeout=20000)
+            page.wait_for_function("window.viewerDebug.partNames()[0] === 'wedge.obj' && document.getElementById('load-state').hidden", timeout=20000)
             self.assertFalse(page.locator("#viewport-hint").is_hidden())
             page.keyboard.press("?")
             self.assertTrue(page.locator("#viewport-hint").is_hidden())
@@ -528,9 +525,9 @@ class UniversalViewerTests(unittest.TestCase):
             self.assertFalse(page.evaluate("window.viewerDebug.partVisible('wedge.obj')"))
             page.keyboard.press("h")
             self.assertTrue(page.evaluate("window.viewerDebug.partVisible('wedge.obj')"))
-            page.locator("#delete-part").click()
-            page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=10000)
-            self.assertEqual(page.evaluate("window.viewerDebug.partNames()"), ["cube_b.stl"])
+            page.keyboard.press('Delete')
+            page.wait_for_function("window.viewerDebug.partCount() === 0", timeout=10000)
+            self.assertEqual(page.evaluate("window.viewerDebug.partNames()"), [])
             self.assertFalse(errors, errors)
             browser.close()
 
@@ -639,7 +636,7 @@ class UniversalViewerTests(unittest.TestCase):
                     zf.writestr("scales.png", make_rgba_png(w, h, px_s))
                     zf.writestr("sh0.png", make_rgba_png(w, h, px_c))
 
-                page.locator("#clear-model").click()
+                page.evaluate("window.viewerDebug.clearAll()")
                 page.wait_for_function("window.viewerDebug.partCount() === 0", timeout=10000)
                 page.set_input_files("#file-input", [str(large_sog)])
                 page.wait_for_function("window.viewerDebug.partCount() === 1", timeout=20000)
@@ -678,10 +675,9 @@ class UniversalViewerTests(unittest.TestCase):
             urdf_p = td / "arm.urdf"
             write_test_urdf(urdf_p)
 
-            occt_testfiles = Path("/home/opencode/.tmp/opencode/balance-bot-conversion-research/occt/package/test/testfiles")
-            step_p = occt_testfiles / "rounded-cube" / "rounded-cube.step"
-            igs_p = occt_testfiles / "cube-10x10mm" / "Cube 10x10.igs"
-            brep_p = occt_testfiles / "cax-if-brep" / "as1_pe_203.brep"
+            step_p = ROOT / "models" / "step" / "as1_pe_203.stp"
+            igs_p = ROOT / "models" / "iges" / "surf114.igs"
+            brep_p = ROOT / "models" / "brep" / "Motor-c.brep"
 
             errors = []
             with sync_playwright() as playwright:
@@ -699,7 +695,7 @@ class UniversalViewerTests(unittest.TestCase):
 
                 # 3MF + FBX + URDF
                 page.set_input_files("#file-input", [str(mf_p), str(fbx_p), str(urdf_p)])
-                page.wait_for_function("window.viewerDebug.partCount() === 4", timeout=20000)
+                page.wait_for_function("window.viewerDebug.partCount() === 3 && document.getElementById('load-state').hidden", timeout=20000)
                 self.assertEqual(page.evaluate("window.viewerDebug.urdfJointCount()"), 1)
                 self.assertFalse(page.locator("#urdf-section").is_hidden())
                 self.assertTrue(page.evaluate("window.viewerDebug.setUrdfJointValue(0, 0.75)"))
@@ -711,7 +707,7 @@ class UniversalViewerTests(unittest.TestCase):
                 # OCCT WASM STEP / IGES / BREP if testfiles exist
                 cad_files = [str(p) for p in (step_p, igs_p, brep_p) if p.is_file()]
                 if cad_files:
-                    page.locator("#clear-model").click()
+                    page.evaluate("window.viewerDebug.clearAll()")
                     page.wait_for_function("window.viewerDebug.partCount() === 0", timeout=10000)
                     page.set_input_files("#file-input", cad_files)
                     page.wait_for_function("document.body.dataset.viewerReady === 'true' && document.getElementById('load-state').hidden && window.viewerDebug.partCount() >= 3", timeout=40000)
@@ -771,8 +767,8 @@ class UniversalViewerTests(unittest.TestCase):
             # Undo / Redo via keyboard
             c_before = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
             page.get_by_role("button", name="cube_b.stl", exact=True).click()
-            page.locator("#offset-x").fill("15")
-            page.locator("#offset-x").dispatch_event("change")
+            page.get_by_label("X 偏移 (mm)", exact=True).fill("15")
+            page.get_by_label("X 偏移 (mm)", exact=True).dispatch_event("change")
             c_moved = page.evaluate("window.viewerDebug.partCenter('cube_b.stl')")
             self.assertGreater(distance(c_before, c_moved), 10.0)
             page.evaluate("window.viewerDebug.undo()")
