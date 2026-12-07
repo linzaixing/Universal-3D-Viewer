@@ -16,13 +16,25 @@ function colorScale(values) {
 
 // ---------------- 文本点云：XYZ / PTS / ASC / TXT ----------------
 
+function growFloat32(array, minLength) {
+  let next = array;
+  while (next.length < minLength) next = new Float32Array(next.length * 2);
+  if (next !== array) next.set(array);
+  return next;
+}
+
 function parseTextPointCloud(text) {
   const lines = text.split(/\r?\n/);
-  const raw = [];
+  let capacity = Math.max(256, Math.min(lines.length, 65536));
+  let positions = new Float32Array(capacity * 3);
+  let colors = null;
+  let count = 0;
+  let colorCount = 0;
   let declared = 0;
   let first = true;
-  for (const line of lines) {
-    const trimmed = line.trim();
+  let hasColors = true;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) continue;
     const nums = trimmed.split(/[\s,;]+/).filter(Boolean).map(Number);
     if (nums.some(v => !Number.isFinite(v))) continue;
@@ -32,35 +44,52 @@ function parseTextPointCloud(text) {
       continue;
     }
     first = false;
-    if (nums.length >= 3) raw.push(nums);
+    if (nums.length < 3) continue;
+    if (count === capacity) {
+      capacity *= 2;
+      positions = growFloat32(positions, capacity * 3);
+      if (colors) colors = growFloat32(colors, capacity * 3);
+    }
+    positions[count * 3] = nums[0];
+    positions[count * 3 + 1] = nums[1];
+    positions[count * 3 + 2] = nums[2];
+    if (hasColors) {
+      let r, g, b;
+      if (nums.length >= 6) {
+        r = nums[nums.length - 3];
+        g = nums[nums.length - 2];
+        b = nums[nums.length - 1];
+      } else if (nums.length === 4 || nums.length === 5) {
+        r = g = b = nums[3];
+      } else {
+        hasColors = false;
+      }
+      if (hasColors) {
+        if (!colors) colors = new Float32Array(capacity * 3);
+        colors[colorCount * 3] = r;
+        colors[colorCount * 3 + 1] = g;
+        colors[colorCount * 3 + 2] = b;
+        colorCount += 1;
+      }
+    }
+    count += 1;
   }
-  if (!raw.length) throw new Error("XYZ 点云中没有有效坐标");
-  const total = declared > 0 ? Math.min(declared, raw.length) : raw.length;
-  const positions = new Float32Array(total * 3);
-  const colorChannels = [];
-  for (let i = 0; i < total; i++) {
-    const row = raw[i];
-    positions[i * 3] = row[0];
-    positions[i * 3 + 1] = row[1];
-    positions[i * 3 + 2] = row[2];
-    let rgb = null;
-    if (row.length >= 6) rgb = [row[row.length - 3], row[row.length - 2], row[row.length - 1]];
-    else if (row.length === 4) rgb = [row[3], row[3], row[3]];
-    else if (row.length === 5) rgb = [row[3], row[3], row[3]];
-    if (rgb) colorChannels.push(rgb);
-  }
-  let colors = null;
-  if (colorChannels.length === total) {
-    const scale = colorScale(colorChannels.flat());
-    colors = new Float32Array(total * 3);
-    for (let i = 0; i < total; i++) {
-      const [r, g, b] = colorChannels[i];
-      colors[i * 3] = Math.max(0, Math.min(1, r * scale));
-      colors[i * 3 + 1] = Math.max(0, Math.min(1, g * scale));
-      colors[i * 3 + 2] = Math.max(0, Math.min(1, b * scale));
+  const total = declared > 0 ? Math.min(declared, count) : count;
+  if (!total) throw new Error("XYZ 点云中没有有效坐标");
+  const outPositions = positions.length === total * 3 ? positions : positions.slice(0, total * 3);
+  let outColors = null;
+  if (hasColors && colors && colorCount >= total) {
+    const limit = Math.min(colorCount, total) * 3;
+    let max = 0;
+    for (let i = 0; i < limit; i++) if (colors[i] > max) max = colors[i];
+    const scale = colorScale([max]);
+    outColors = colors.length === total * 3 ? colors : colors.slice(0, total * 3);
+    for (let i = 0; i < outColors.length; i++) {
+      const value = outColors[i] * scale;
+      outColors[i] = value < 0 ? 0 : value > 1 ? 1 : value;
     }
   }
-  return { positions, colors, count: total };
+  return { positions: outPositions, colors: outColors, count: total };
 }
 
 // ---------------- PCD：ascii / binary ----------------
@@ -265,57 +294,78 @@ export function buildPointMesh(positions, count, maxPoints = 120000, maxTriangle
   const cell = spacing * 1.7;
   const maxEdge = spacing * 2.8;
   const neighborLimit = 8;
+  // 32 位空间哈希代替字符串键；哈希碰撞只会多出候选点，由距离测试过滤。
+  const cellKey = (x, y, z) => (
+    Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)
+  ) | 0;
   const grid = new Map();
-  const cellKey = (x, y, z) => `${x},${y},${z}`;
   for (let i = 0; i < count; i++) {
-    const kx = Math.floor(positions[i * 3] / cell);
-    const ky = Math.floor(positions[i * 3 + 1] / cell);
-    const kz = Math.floor(positions[i * 3 + 2] / cell);
-    const key = cellKey(kx, ky, kz);
+    const key = cellKey(
+      Math.floor(positions[i * 3] / cell),
+      Math.floor(positions[i * 3 + 1] / cell),
+      Math.floor(positions[i * 3 + 2] / cell),
+    );
     const bucket = grid.get(key);
     if (bucket) bucket.push(i);
     else grid.set(key, [i]);
   }
   const maxEdge2 = maxEdge * maxEdge;
   const pairEdge2 = (maxEdge * 1.35) ** 2;
-  const indices = [];
-  const neighborBuf = [];
-  const distBuf = [];
-  for (let i = 0; i < count; i++) {
+  const indices = new Uint32Array(maxTriangles * 3);
+  const nbrIdx = new Int32Array(neighborLimit);
+  const nbrDist = new Float64Array(neighborLimit);
+  let indexCount = 0;
+  let limitReached = false;
+  for (let i = 0; i < count && !limitReached; i++) {
     const px = positions[i * 3];
     const py = positions[i * 3 + 1];
     const pz = positions[i * 3 + 2];
     const kx = Math.floor(px / cell);
     const ky = Math.floor(py / cell);
     const kz = Math.floor(pz / cell);
-    neighborBuf.length = 0;
-    distBuf.length = 0;
+    let nbrCount = 0;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         for (let dz = -1; dz <= 1; dz++) {
           const bucket = grid.get(cellKey(kx + dx, ky + dy, kz + dz));
           if (!bucket) continue;
-          for (const j of bucket) {
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const j = bucket[bi];
             if (j === i) continue;
             const ax = positions[j * 3] - px;
             const ay = positions[j * 3 + 1] - py;
             const az = positions[j * 3 + 2] - pz;
             const d2 = ax * ax + ay * ay + az * az;
-            if (d2 > 0 && d2 <= maxEdge2) {
-              neighborBuf.push(j);
-              distBuf.push(d2);
+            if (!(d2 > 0) || d2 > maxEdge2) continue;
+            if (nbrCount < neighborLimit) {
+              let pos = nbrCount;
+              while (pos > 0 && nbrDist[pos - 1] > d2) {
+                nbrDist[pos] = nbrDist[pos - 1];
+                nbrIdx[pos] = nbrIdx[pos - 1];
+                pos -= 1;
+              }
+              nbrDist[pos] = d2;
+              nbrIdx[pos] = j;
+              nbrCount += 1;
+            } else if (d2 < nbrDist[neighborLimit - 1]) {
+              let pos = neighborLimit - 1;
+              while (pos > 0 && nbrDist[pos - 1] > d2) {
+                nbrDist[pos] = nbrDist[pos - 1];
+                nbrIdx[pos] = nbrIdx[pos - 1];
+                pos -= 1;
+              }
+              nbrDist[pos] = d2;
+              nbrIdx[pos] = j;
             }
           }
         }
       }
     }
-    if (neighborBuf.length < 2) continue;
-    const order = neighborBuf.map((_, idx) => idx).sort((a, b) => distBuf[a] - distBuf[b]).slice(0, neighborLimit);
-    const nbrs = order.map(idx => neighborBuf[idx]);
-    for (let a = 0; a < nbrs.length; a++) {
-      const j = nbrs[a];
-      for (let b = a + 1; b < nbrs.length; b++) {
-        const k = nbrs[b];
+    if (nbrCount < 2) continue;
+    for (let a = 0; a < nbrCount && !limitReached; a++) {
+      const j = nbrIdx[a];
+      for (let b = a + 1; b < nbrCount; b++) {
+        const k = nbrIdx[b];
         if (i > j || i > k) continue;
         const dx = positions[j * 3] - positions[k * 3];
         const dy = positions[j * 3 + 1] - positions[k * 3 + 1];
@@ -332,15 +382,20 @@ export function buildPointMesh(positions, count, maxPoints = 120000, maxTriangle
         const cy = uz * vx - ux * vz;
         const cz = ux * vy - uy * vx;
         if (cx * cx + cy * cy + cz * cz < 1e-12) continue;
-        indices.push(i, j, k);
-        if (indices.length / 3 >= maxTriangles) break;
+        indices[indexCount] = i;
+        indices[indexCount + 1] = j;
+        indices[indexCount + 2] = k;
+        indexCount += 3;
+        if (indexCount >= indices.length) { limitReached = true; break; }
       }
-      if (indices.length / 3 >= maxTriangles) break;
     }
-    if (indices.length / 3 >= maxTriangles) break;
   }
-  if (indices.length < 3) return null;
-  return { indices: new Uint32Array(indices), triangles: indices.length / 3, spacing };
+  if (indexCount < 3) return null;
+  return {
+    indices: indexCount === indices.length ? indices : indices.slice(0, indexCount),
+    triangles: indexCount / 3,
+    spacing,
+  };
 }
 
 export function pointCloudGroup(parsed) {

@@ -77,7 +77,9 @@ const axisCanvas = document.getElementById("axis-gizmo");
 const scene = new THREE.Scene();
 scene.background = new THREE.Color("#eef2f3");
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance", preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const BASE_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
+const INTERACTION_PIXEL_RATIO = Math.min(BASE_PIXEL_RATIO, 1.5);
+renderer.setPixelRatio(BASE_PIXEL_RATIO);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.localClippingEnabled = false;
 
@@ -604,6 +606,9 @@ function syncExplodeReadout() {
   explodeOutput.textContent = `${Math.round(pct)}% · ${formatDist(exactExplodeMm)} mm`;
 }
 
+const transformShift = new THREE.Vector3();
+const transformOffset = new THREE.Vector3();
+
 function applyTransforms() {
   markDirty();
   const dist = exactExplodeMm;
@@ -615,14 +620,14 @@ function applyTransforms() {
       const part = parts[i];
       const delta = part.center0[mode] - center[mode];
       const normalized = Math.abs(delta) > 1e-6 ? delta / half : 0;
-      const shift = new THREE.Vector3();
-      shift[mode] = normalized * dist;
-      part.object.position.copy(part.basePosition).add(part.userOffset).add(shift);
+      transformShift.set(0, 0, 0);
+      transformShift[mode] = normalized * dist;
+      part.object.position.copy(part.basePosition).add(part.userOffset).add(transformShift);
     }
   } else {
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
-      const offset = part.center0.clone().sub(center);
+      const offset = transformOffset.copy(part.center0).sub(center);
       const radius = offset.length();
       if (radius < 1e-6) offset.set(0, 1, 0);
       else offset.divideScalar(radius);
@@ -630,7 +635,7 @@ function applyTransforms() {
       part.object.position.copy(part.basePosition).add(part.userOffset).addScaledVector(offset, amount);
     }
   }
-  if (parts.some(p => p.isSplat)) splatCompositor.markDirty();
+  if (parts.some(p => p.isSplat)) splatCompositor.markTransformDirty();
   updateClipPlanes();
 }
 
@@ -1213,7 +1218,7 @@ function setPartShDegree(idOrName, degree) {
 function applyPartOpacity(part, value) {
   part.opacity = value;
   if (part.isSplat) {
-    splatCompositor.markDirty();
+    splatCompositor.markOpacityDirty();
   } else {
     applyMaterialModeToPart(part);
   }
@@ -1284,12 +1289,9 @@ function updateCapabilitiesUi() {
 function selectPart(id) {
   selected = parts.find(part => part.id === id) || null;
   markDirty();
-  let splatSelectionChanged = false;
   for (const part of parts) {
     const isSel = part === selected;
-    if (part.isSplat) {
-      splatSelectionChanged = true;
-    } else {
+    if (!part.isSplat) {
       part.object.traverse(node => {
         if (!node.isMesh) return;
         const mats = Array.isArray(node.material) ? node.material : [node.material];
@@ -1303,7 +1305,6 @@ function selectPart(id) {
       });
     }
   }
-  if (splatSelectionChanged) splatCompositor.syncParts(parts, selected);
   refreshPartsTreeSelection();
   renderPartProps();
   moveToggle.disabled = !selected;
@@ -1397,9 +1398,20 @@ function clearAllParts() {
 
 // ---------------- Section Clipping & Two-Point Measurement ----------------
 
+let lastClipActive = null;
+
 function updateClipPlanes() {
   const active = clipToggle.getAttribute("aria-pressed") === "true";
+  const activeChanged = active !== lastClipActive;
+  lastClipActive = active;
   renderer.localClippingEnabled = active;
+  splatCompositor.clipActive = active;
+  // 未开启剖切时，位置/爆炸变化不需要重新计算包围盒和刷新每个材质。
+  if (!active) {
+    if (activeChanged) for (const p of parts) applyMaterialModeToPart(p);
+    markDirty();
+    return;
+  }
   const box = new THREE.Box3();
   for (const part of parts) if (part.object.visible) box.expandByObject(part.object);
   if (box.isEmpty()) box.copy(assemblyCache.box);
@@ -1421,10 +1433,9 @@ function updateClipPlanes() {
   clipPlanes[4].constant = -Math.min(zmin, zmax);
   clipPlanes[5].constant = Math.max(zmin, zmax);
 
-  splatCompositor.clipActive = active;
   splatCompositor.clipMin.set(Math.min(xmin, xmax), Math.min(ymin, ymax), Math.min(zmin, zmax));
   splatCompositor.clipMax.set(Math.max(xmin, xmax), Math.max(ymin, ymax), Math.max(zmin, zmax));
-  for (const p of parts) applyMaterialModeToPart(p);
+  if (activeChanged) for (const p of parts) applyMaterialModeToPart(p);
   markDirty();
 }
 
@@ -1910,10 +1921,13 @@ async function loadFiles(files) {
         }
       }
     }
-    for (const file of targets) {
+    // 并行读取所有主模型文件，避免多文件选择时逐个等待磁盘/解码。
+    const targetBuffers = await Promise.all(targets.map(file => file.arrayBuffer()));
+    for (let i = 0; i < targets.length; i++) {
       if (generation !== loadGeneration) return;
+      const file = targets[i];
       loadState.textContent = `正在解析 ${file.name}…`;
-      await addSource(file.name, await file.arrayBuffer(), resolveCompanion, imageCompanions, generation);
+      await addSource(file.name, targetBuffers[i], resolveCompanion, imageCompanions, generation);
     }
     if (generation !== loadGeneration) return;
     frameView();
@@ -2070,6 +2084,29 @@ document.getElementById("open-button").addEventListener("click", () => {
 document.getElementById("open-folder").addEventListener("click", () => {
   document.getElementById("folder-input").click();
 });
+const SAMPLE_MODELS = [
+  { id: "glb", path: "asset/glb/Duck.glb" },
+  { id: "step", path: "asset/step/as1_pe_203.stp" },
+  { id: "urdf", path: "asset/urdf/fanuc_lrmate200id/fanuc_lrmate200id.urdf" },
+  { id: "splat", path: "asset/splat/nike.splat" },
+];
+const sampleActions = document.getElementById("sample-actions");
+if (sampleActions && location.protocol !== "file:") {
+  sampleActions.hidden = false;
+  sampleActions.addEventListener("click", async event => {
+    const button = event.target.closest("button[data-sample]");
+    if (!button || button.disabled) return;
+    const sample = SAMPLE_MODELS.find(item => item.id === button.dataset.sample);
+    if (!sample) return;
+    const buttons = [...sampleActions.querySelectorAll("button")];
+    buttons.forEach(item => { item.disabled = true; });
+    try {
+      await loadPath(sample.path);
+    } finally {
+      buttons.forEach(item => { item.disabled = false; });
+    }
+  });
+}
 document.getElementById("folder-input").addEventListener("change", event => {
   loadFiles([...event.target.files]);
   event.target.value = "";
@@ -2413,6 +2450,12 @@ function resize() {
 new ResizeObserver(resize).observe(viewport);
 resize();
 renderer.setAnimationLoop(() => {
+  // 交互时临时降低绘制分辨率，静止后恢复，减少高 DPI 屏幕的片元开销。
+  const targetRatio = isInteracting ? INTERACTION_PIXEL_RATIO : BASE_PIXEL_RATIO;
+  if (renderer.getPixelRatio() !== targetRatio) {
+    renderer.setPixelRatio(targetRatio);
+    markDirty();
+  }
   const moved = controls.update();
   if (!moved && !renderDirty) return;
   renderDirty = moved;
@@ -2458,6 +2501,13 @@ window.viewerDebug = {
     return part ? part.renderStructure : null;
   },
   splatInstanceCount: () => splatCompositor.geom?.instanceCount ?? 0,
+  drawMs: () => lastDrawMs,
+  splatStats: () => ({ ...splatCompositor.stats }),
+  splatUniforms: () => splatCompositor.mat ? {
+    opacity: splatCompositor.mat.uniforms.uOpacity.value,
+    offset: splatCompositor.mat.uniforms.uOffset.value.toArray(),
+    single: !!splatCompositor.singleEntry,
+  } : null,
   selected: () => selected?.id ?? null,
   explode: () => Number(explodeSlider.value),
   explodeDistanceMm: () => exactExplodeMm,

@@ -570,6 +570,24 @@ export async function parseUrdfFile(buffer, resolveCompanion) {
   doc.querySelectorAll('robot > material[name]').forEach(el => namedMaterials.set(el.getAttribute('name'), el));
   const jointControls = [];
 
+  // 并行预取所有视觉网格，避免按关节链逐个等待资源读取。
+  const meshBufferCache = new Map();
+  if (resolveCompanion) {
+    const meshRefs = new Set();
+    doc.querySelectorAll('link visual mesh[filename]').forEach(el => {
+      const filename = el.getAttribute('filename');
+      if (filename) meshRefs.add(filename);
+    });
+    await Promise.all([...meshRefs].map(async filename => {
+      try {
+        const buffer = await resolveCompanion(filename);
+        if (buffer) meshBufferCache.set(filename, buffer);
+      } catch {
+        // 缺失资源在加载阶段给出明确提示
+      }
+    }));
+  }
+
   async function loadVisualMesh(visualEl, linkName) {
     const geomEl = visualEl.querySelector("geometry");
     if (!geomEl) return null;
@@ -581,7 +599,8 @@ export async function parseUrdfFile(buffer, resolveCompanion) {
 
     if (meshRef) {
       const filename = meshRef.getAttribute("filename") || "";
-      const meshBuf = resolveCompanion ? await resolveCompanion(filename) : null;
+      const meshBuf = meshBufferCache.get(filename)
+        || (resolveCompanion ? await resolveCompanion(filename) : null);
       if (meshBuf) {
         const lower = filename.toLowerCase();
         if (lower.endsWith(".stl")) {

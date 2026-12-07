@@ -2,6 +2,13 @@
 
 单文件本地 3D 模型与 3DGS 高斯泼溅查看工具：双击 `index.html` 即可离线使用，不上传任何文件，不依赖外部构建服务。
 
+[![在线体验](https://img.shields.io/badge/%E2%96%B6%20%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-GitHub%20Pages-0b8888)](https://linzaixing.github.io/Universal-3D-Viewer/)
+[![国内镜像](https://img.shields.io/badge/%E5%9B%BD%E5%86%85%E9%95%9C%E5%83%8F-traesite.cn-4c809f)](https://37objcf8anowu24aupz.traesite.cn/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Release](https://img.shields.io/badge/release-v1.4.0-0b8888)](https://github.com/linzaixing/Universal-3D-Viewer/releases)
+
+**在线体验**：<https://linzaixing.github.io/Universal-3D-Viewer/> · 国内镜像：<https://37objcf8anowu24aupz.traesite.cn/>（打开后可直接点「网格示例 / CAD 示例 / 六轴机械臂 / 3DGS 扫描」样张按钮，无需自备模型） · **English**：[README.en.md](./README.en.md)
+
 ![效果展示](./screenshots/car.png)
 
 ## 核心特性

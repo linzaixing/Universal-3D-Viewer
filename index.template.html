@@ -772,6 +772,30 @@
     .empty-dropzone-icon svg { width: 22px; height: 22px; }
     .empty-dropzone h3 { margin: 0 0 6px; font-size: 15px; font-weight: 700; color: var(--ink); }
     .empty-dropzone p { margin: 0 0 12px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .sample-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0 0 12px; pointer-events: auto; }
+    .sample-actions button {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 1px;
+      padding: 7px 10px;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.92);
+      color: var(--ink);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.3;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+    }
+    .sample-actions button small { font-size: 10px; font-weight: 500; color: var(--muted); }
+    .sample-actions button:disabled { opacity: 0.55; cursor: progress; }
+    @media (hover: hover) and (pointer: fine) {
+      .sample-actions button:hover:not(:disabled) { border-color: var(--teal); color: var(--teal); background: var(--teal-soft); }
+      .sample-actions button:hover:not(:disabled) small { color: var(--teal-hover); }
+    }
     .format-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
     .format-chips span {
       padding: 2px 7px;
@@ -1093,10 +1117,16 @@
       </aside>
       <section class="viewer-area" id="viewer-area" aria-label="三维视口">
         <div id="viewport"></div>
-        <div id="empty-dropzone" class="empty-dropzone" aria-hidden="true">
+        <div id="empty-dropzone" class="empty-dropzone">
           <div class="empty-dropzone-icon"><i data-lucide="boxes"></i></div>
           <h3>拖放 3D 模型或 3DGS 点云到此处</h3>
           <p>纯本地 WebGL2 / WASM 离线解析，支持多模型叠加与装配检查</p>
+          <div id="sample-actions" class="sample-actions" hidden>
+            <button type="button" data-sample="glb"><span>网格示例</span><small>Duck.glb · 118 KB</small></button>
+            <button type="button" data-sample="step"><span>CAD 示例</span><small>STEP · 136 KB</small></button>
+            <button type="button" data-sample="urdf"><span>六轴机械臂</span><small>URDF · 2.3 MB</small></button>
+            <button type="button" data-sample="splat"><span>3DGS 扫描</span><small>SPLAT · 8.3 MB</small></button>
+          </div>
           <div class="format-chips">
             <span>.STEP / .IGES</span>
             <span>.STL / .3MF / .FBX</span>

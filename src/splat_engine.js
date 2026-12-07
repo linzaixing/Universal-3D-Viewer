@@ -729,6 +729,8 @@ uniform float uFocal, uNear;
 uniform int uOrtho;
 uniform vec3 uClipMin, uClipMax;
 uniform int uClipActive;
+uniform vec3 uOffset;
+uniform float uOpacity;
 out vec2 vLocal;
 flat out vec4 vColor;
 bool finite1(float x) { return !isnan(x) && !isinf(x); }
@@ -741,7 +743,7 @@ void main() {
   vec4 d1 = texelFetch(uData, uv + ivec2(1, 0), 0);
   vec4 d2 = texelFetch(uData, uv + ivec2(2, 0), 0);
   vec4 d3 = texelFetch(uData, uv + ivec2(3, 0), 0);
-  vec3 aPos = d0.xyz;
+  vec3 aPos = d0.xyz + uOffset;
   if (uClipActive == 1 && (any(lessThan(aPos, uClipMin)) || any(greaterThan(aPos, uClipMax)))) {
     rejectSplat(); return;
   }
@@ -796,7 +798,7 @@ void main() {
   }
   vLocal = 3.0 * aCorner;
   ${hasSh ? "if (d3.z > 0.5) { vec3 dirW = normalize(aPos - uCamPosWorld); aColor.rgb = max(vec3(0.0), aColor.rgb + evalSh(idx, vec3(dirW.x, -dirW.y, -dirW.z))); }" : ""}
-  vColor = vec4(clamp(aColor.rgb, 0.0, 1.0), aColor.a);
+  vColor = vec4(clamp(aColor.rgb, 0.0, 1.0), aColor.a * uOpacity);
   vec2 pixel = center + axis1 * vLocal.x + axis2 * vLocal.y;
   gl_Position = vec4(2.0 * pixel.x / uRes.x - 1.0, 1.0 - 2.0 * pixel.y / uRes.y, 0.0, 1.0);
 }`;
@@ -927,9 +929,17 @@ export class GlobalSplatCompositor {
     this.lastW2c = new Float32Array(12);
     this.lastStride = 1;
     this.hasSorted = false;
+    this.singleEntry = null;
+    this.singleBasePosition = new THREE.Vector3();
+    this.lastSortAt = 0;
+    this.drawSize = new THREE.Vector2();
     this.workerGen = 0;
     this.workerBusy = false;
     this.pendingSort = null;
+    this.stats = {
+      rebuilds: 0, sorts: 0, syncSorts: 0,
+      rebuildMsTotal: 0, lastRebuildMs: 0, syncSortMsTotal: 0,
+    };
     this.worker = null;
     try {
       const blob = new Blob([SORT_WORKER_CODE], { type: "application/javascript" });
@@ -1011,8 +1021,33 @@ export class GlobalSplatCompositor {
     this.hasSorted = false;
   }
 
+  // Single-part transforms and opacity are applied with uniforms, so pointer events
+  // do not trigger a full GPU texture rebuild. Multiple visible parts still need one.
+  markTransformDirty() {
+    if (this._visibleEntryCount() > 1) {
+      this.structureDirty = true;
+      this.hasSorted = false;
+    }
+  }
+
+  markOpacityDirty() {
+    if (this._visibleEntryCount() > 1) this.structureDirty = true;
+  }
+
+  _visibleEntryCount() {
+    let count = 0;
+    for (const entry of this.entries) if (entry.part.object.visible) count += 1;
+    return count;
+  }
+
   _rebuildGpuBuffer() {
+    const rebuildStart = performance.now();
+    const finishRebuild = () => {
+      this.stats.lastRebuildMs = performance.now() - rebuildStart;
+      this.stats.rebuildMsTotal += this.stats.lastRebuildMs;
+    };
     this.structureDirty = false;
+    this.stats.rebuilds += 1;
     this.workerGen += 1;
     this.pendingSort = null;
     this.lastStride = 0;
@@ -1020,8 +1055,13 @@ export class GlobalSplatCompositor {
     if (!visibleEntries.length) {
       if (this.mesh) this.mesh.visible = false;
       this.totalCount = 0;
+      this.singleEntry = null;
+      finishRebuild();
       return;
     }
+    // A single visible 3DGS part can be moved/exploded and faded through uniforms,
+    // avoiding a full texture rebuild on every pointer event.
+    const singleEntry = visibleEntries.length === 1 ? visibleEntries[0] : null;
 
     let total = 0;
     let maxDeg = 0;
@@ -1089,7 +1129,7 @@ export class GlobalSplatCompositor {
         texels[d + 9] = Math.max(0, 0.5 + SH_C0 * data[b + 3]);
         texels[d + 10] = Math.max(0, 0.5 + SH_C0 * data[b + 4]);
         texels[d + 11] = Math.max(0, 0.5 + SH_C0 * data[b + 5]);
-        texels[d + 12] = (1 / (1 + Math.exp(-data[b + 6]))) * opScale;
+        texels[d + 12] = (1 / (1 + Math.exp(-data[b + 6]))) * (singleEntry ? 1 : opScale);
         texels[d + 13] = selVal;
         texels[d + 14] = hasShFlag;
 
@@ -1107,6 +1147,9 @@ export class GlobalSplatCompositor {
       }
       cursor += count;
     }
+
+    this.singleEntry = singleEntry;
+    if (singleEntry) this.singleBasePosition.copy(singleEntry.part.object.position);
 
     if (this.dataTex) this.dataTex.dispose();
     this.dataTex = new THREE.DataTexture(texels, texW, texH, THREE.RGBAFormat, THREE.FloatType);
@@ -1148,6 +1191,8 @@ export class GlobalSplatCompositor {
         uClipActive: { value: this.clipActive ? 1 : 0 },
         uClipMin: { value: this.clipMin.clone() },
         uClipMax: { value: this.clipMax.clone() },
+        uOffset: { value: new THREE.Vector3() },
+        uOpacity: { value: 1 },
       };
       if (maxDeg > 0) {
         uniforms.uShData = { value: this.shTex };
@@ -1194,6 +1239,7 @@ export class GlobalSplatCompositor {
       const copy = new Float32Array(xyz);
       this.worker.postMessage({ type: "data", xyz: copy.buffer }, [copy.buffer]);
     }
+    finishRebuild();
   }
 
   prepareFrame(cam, isInteracting = false, lastDrawMs = 0) {
@@ -1221,34 +1267,45 @@ export class GlobalSplatCompositor {
     const stride = 1;
 
     if (changed || stride !== this.lastStride) {
-      this.lastW2c.set(w2c);
       const nearClip = Math.max(1e-4, cam.near);
-      if (!this.hasSorted || !this.worker || this.totalCount <= 35000) {
-        this.hasSorted = true;
-        this.lastStride = stride;
-        const visibleCount = syncSortXyz(
-          this.worldXyz, this.totalCount,
-          w2c[8], w2c[9], w2c[10], w2c[11], nearClip, stride, this.sortBuf,
-        );
-        this.indexAttr.array.set(this.sortBuf.floats.subarray(0, visibleCount));
-        this.geom.instanceCount = visibleCount;
-        this.indexAttr.needsUpdate = true;
-      } else {
-        const job = {
-          w8: w2c[8], w9: w2c[9], w10: w2c[10], w11: w2c[11],
-          near: nearClip, stride, gen: this.workerGen,
-        };
-        if (this.workerBusy) {
-          this.pendingSort = job;
-        } else {
-          this.workerBusy = true;
+      const asyncSort = this.hasSorted && this.worker && this.totalCount > 35000;
+      // While orbiting, cap async re-sorts at ~11 Hz; the previous order stays valid
+      // enough between frames and the final sort runs immediately after interaction.
+      const now = performance.now();
+      if (!asyncSort || !isInteracting || now - this.lastSortAt >= 90) {
+        this.lastW2c.set(w2c);
+        if (!asyncSort) {
+          this.hasSorted = true;
           this.lastStride = stride;
-          this.worker.postMessage({ type: "sort", ...job });
+          this.stats.syncSorts += 1;
+          const sortStart = performance.now();
+          const visibleCount = syncSortXyz(
+            this.worldXyz, this.totalCount,
+            w2c[8], w2c[9], w2c[10], w2c[11], nearClip, stride, this.sortBuf,
+          );
+          this.stats.syncSortMsTotal += performance.now() - sortStart;
+          this.indexAttr.array.set(this.sortBuf.floats.subarray(0, visibleCount));
+          this.geom.instanceCount = visibleCount;
+          this.indexAttr.needsUpdate = true;
+        } else {
+          const job = {
+            w8: w2c[8], w9: w2c[9], w10: w2c[10], w11: w2c[11],
+            near: nearClip, stride, gen: this.workerGen,
+          };
+          if (this.workerBusy) {
+            this.pendingSort = job;
+          } else {
+            this.workerBusy = true;
+            this.lastStride = stride;
+            this.lastSortAt = now;
+            this.stats.sorts += 1;
+            this.worker.postMessage({ type: "sort", ...job });
+          }
         }
       }
     }
 
-    const drawSize = new THREE.Vector2();
+    const drawSize = this.drawSize;
     this.renderer.getDrawingBufferSize(drawSize);
     this.mat.uniforms.uRes.value.copy(drawSize);
     this.mat.uniforms.uOrtho.value = cam.isOrthographicCamera ? 1 : 0;
@@ -1262,6 +1319,18 @@ export class GlobalSplatCompositor {
     this.mat.uniforms.uClipActive.value = this.clipActive ? 1 : 0;
     this.mat.uniforms.uClipMin.value.copy(this.clipMin);
     this.mat.uniforms.uClipMax.value.copy(this.clipMax);
+    if (this.singleEntry) {
+      const position = this.singleEntry.part.object.position;
+      this.mat.uniforms.uOffset.value.set(
+        position.x - this.singleBasePosition.x,
+        position.y - this.singleBasePosition.y,
+        position.z - this.singleBasePosition.z,
+      );
+      this.mat.uniforms.uOpacity.value = this.singleEntry.part.opacity;
+    } else {
+      this.mat.uniforms.uOffset.value.set(0, 0, 0);
+      this.mat.uniforms.uOpacity.value = 1;
+    }
     if (this.mat.uniforms.uCamPosWorld) {
       this.mat.uniforms.uCamPosWorld.value.copy(cam.position);
     }
