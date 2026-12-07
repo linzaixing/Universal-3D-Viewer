@@ -2,10 +2,10 @@
   <a href="README.md">English</a> | 简体中文
 </p>
 
-<h1 align="center">Universal 3D Viewer</h1>
+<h1 align="center">U3View</h1>
 
 <p align="center">
-  <strong>单文件、离线的 3D 查看器，支持 3DGS、CAD、网格、点云与 URDF。</strong><br />
+  <strong>Universal 3D Viewer · 单文件、离线的 3D 查看器，支持 3DGS、CAD、网格、点云与 URDF。</strong><br />
   双击 <code>index.html</code>，拖入模型即可查看 —— 不上传、不安装、不依赖服务器。
 </p>
 

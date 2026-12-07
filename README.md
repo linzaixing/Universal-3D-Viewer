@@ -2,10 +2,10 @@
   English | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<h1 align="center">Universal 3D Viewer</h1>
+<h1 align="center">U3View</h1>
 
 <p align="center">
-  <strong>Offline, single-file 3D viewer for 3DGS, CAD, meshes, point clouds and URDF.</strong><br />
+  <strong>Universal 3D Viewer — an offline, single-file 3D viewer for 3DGS, CAD, meshes, point clouds and URDF.</strong><br />
   Open <code>index.html</code> and drag a model in — no upload, no install, no server.
 </p>
 
