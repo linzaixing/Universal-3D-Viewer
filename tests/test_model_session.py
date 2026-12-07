@@ -111,7 +111,7 @@ class ModelSessionTests(unittest.TestCase):
 
     def test_six_axis_robot_folder_preserves_geometry_and_resets_joints(self):
         self.page.evaluate('window.showSaveFilePicker = undefined')
-        folder = ROOT / 'models/high_quality/urdf/fanuc_lrmate200id'
+        folder = ROOT / 'asset/urdf/fanuc_lrmate200id'
         self.page.set_input_files('#folder-input', str(folder))
         self.page.wait_for_function("document.getElementById('load-state').hidden && window.viewerDebug.urdfJointCount() === 6", timeout=30000)
         self.assertEqual(self.page.evaluate('window.viewerDebug.partCount()'), 1)
@@ -136,24 +136,23 @@ class ModelSessionTests(unittest.TestCase):
         self.assertEqual(self.page.get_by_label('关节 joint_2', exact=True).input_value(), '0')
 
     def test_missing_robot_mesh_reports_the_actual_file(self):
-        robot = ROOT / 'models/high_quality/urdf/fanuc_lrmate200id/fanuc_lrmate200id.urdf'
+        robot = ROOT / 'asset/urdf/fanuc_lrmate200id/fanuc_lrmate200id.urdf'
         self.page.set_input_files('#file-input', str(robot))
         self.page.wait_for_function("document.getElementById('load-state').textContent.includes('URDF 缺少')")
         self.assertIn('base_link.stl', self.page.locator('#load-state').inner_text())
         self.assertEqual(self.page.evaluate('window.viewerDebug.partCount()'), 0)
 
     def test_curated_textured_samples_load_with_their_companions(self):
-        root = ROOT / 'models/high_quality'
-        for folder in [root / 'obj/Avocado', root / 'gltf/BoomBox']:
+        root = ROOT / 'asset'
+        for folder in [root / 'obj/male02', root / 'gltf/BoxTextured']:
             self.page.set_input_files('#folder-input', str(folder))
-            self.page.wait_for_function("document.getElementById('load-state').hidden && window.viewerDebug.partCount() === 1", timeout=30000)
+            self.page.wait_for_function("document.getElementById('load-state').hidden && window.viewerDebug.partCount() >= 1", timeout=30000)
             self.assertNotIn('缺失', self.page.locator('#toast').inner_text())
-        for file in [root / 'glb/Avocado.glb', root / 'glb/BoomBox.glb',
-                     root / 'stl/Avocado.stl', root / 'ply/Avocado.ply', root / 'ply/BunnyMesh.ply']:
+        for file in [root / 'glb/Duck.glb', root / 'stl/Avocado.stl', root / 'ply/BunnyMesh.ply']:
             self.load([file])
 
     def test_large_scan_point_cloud_does_not_offer_mesh_actions(self):
-        self.load([ROOT / 'models/high_quality/ply/EaglePointCloud.ply'])
+        self.load([ROOT / 'asset/ply/EaglePointCloud.ply'])
         self.assertIn('未网格化', self.page.locator('#part-props').inner_text())
         self.assertTrue(self.page.locator('#display-mode').is_hidden())
         self.assertTrue(self.page.locator('#export-glb').is_disabled())
@@ -178,7 +177,7 @@ class ModelSessionTests(unittest.TestCase):
             server.server_close()
 
     def test_dropped_robot_directory_reads_all_subdirectories_and_batches(self):
-        folder = ROOT / 'models/high_quality/urdf/fanuc_lrmate200id'
+        folder = ROOT / 'asset/urdf/fanuc_lrmate200id'
         payload = [{'path': str(f.relative_to(folder)), 'data': base64.b64encode(f.read_bytes()).decode()}
                    for f in sorted(folder.rglob('*')) if f.is_file()]
         self.page.evaluate("""payload => {
@@ -220,7 +219,7 @@ class ModelSessionTests(unittest.TestCase):
         self.load([FIXTURES / 'cube_a.stl'])
         self.page.locator('summary').filter(has_text='显示').click()
         self.page.locator('#display-mode').select_option('wireframe')
-        self.load([ROOT / 'models/sog/skull.sog'])
+        self.load([ROOT / 'asset/sog/skull.sog'])
         self.page.locator('summary').filter(has_text='显示').click()
         self.assertTrue(self.page.locator('#display-mode').is_hidden())
         self.assertTrue(self.page.locator('#display-mode').locator('..').evaluate('el => el.hidden'))

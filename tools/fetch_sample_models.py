@@ -2,6 +2,7 @@
 
 Uses only the Python standard library. Existing samples are retained.
 """
+import argparse
 import copy
 import hashlib
 import json
@@ -14,7 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEST = ROOT / 'models' / 'high_quality'
+DEST = ROOT / 'asset'
 RECORDS = []
 KHRONOS = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models'
 FANUC = 'https://raw.githubusercontent.com/ros-industrial/fanuc/noetic'
@@ -118,6 +119,23 @@ def convert_avocado(glb_path):
     normals = accessor(doc, binary, primitive['attributes']['NORMAL'])
     uv = accessor(doc, binary, primitive['attributes']['TEXCOORD_0'])
     indices = [v[0] for v in accessor(doc, binary, primitive['indices'])]
+    # This source has one mesh node. Mesh-only formats must bake its placement into geometry.
+    node = next(node for node in doc['nodes'] if node.get('mesh') == 0)
+    qx, qy, qz, qw = node.get('rotation', [0, 0, 0, 1])
+    sx, sy, sz = node.get('scale', [1, 1, 1])
+    tx, ty, tz = node.get('translation', [0, 0, 0])
+
+    def rotate(v):
+        x, y, z = v
+        ux = 2 * (qy*z - qz*y)
+        uy = 2 * (qz*x - qx*z)
+        uz = 2 * (qx*y - qy*x)
+        return (x + qw*ux + qy*uz - qz*uy,
+                y + qw*uy + qz*ux - qx*uz,
+                z + qw*uz + qx*uy - qy*ux)
+
+    pos = [tuple(a+b for a, b in zip(rotate((x*sx, y*sy, z*sz)), (tx, ty, tz))) for x, y, z in pos]
+    normals = [rotate((x/sx, y/sy, z/sz)) for x, y, z in normals]
     source = f'{KHRONOS}/Avocado/glTF-Binary/Avocado.glb'
     # Use the original base-colour texture and UVs; OBJ is a format conversion, not a new model.
     texture_index = doc['materials'][primitive['material']]['pbrMetallicRoughness']['baseColorTexture']['index']
@@ -128,11 +146,13 @@ def convert_avocado(glb_path):
     save(f'obj/Avocado/baseColor.{suffix}', texture, source, 'Original embedded base-colour texture extracted unchanged')
     obj = ['# Microsoft Avocado, CC0; converted from Khronos GLB', 'mtllib Avocado.mtl', 'o Avocado', 'usemtl avocado']
     obj += ['v ' + ' '.join(map(str, p)) for p in pos]
-    obj += ['vt ' + ' '.join(map(str, t)) for t in uv]
+    # glTF's texture origin is the image top, while Wavefront OBJ's V origin is the bottom.
+    obj += [f'vt {u} {1.0 - v}' for u, v in uv]
     obj += ['vn ' + ' '.join(map(str, n)) for n in normals]
     for i in range(0, len(indices), 3):
         obj.append('f ' + ' '.join(f'{v+1}/{v+1}/{v+1}' for v in indices[i:i+3]))
-    save('obj/Avocado/Avocado.obj', ('\n'.join(obj) + '\n').encode(), source, 'GLB to OBJ with original UVs, normals and base-colour texture')
+    save('obj/Avocado/Avocado.obj', ('\n'.join(obj) + '\n').encode(), source,
+         'GLB to OBJ with V=1-v origin conversion and source node placement baked; original base-colour texture')
     save('obj/Avocado/Avocado.mtl', f'newmtl avocado\nKd 1 1 1\nmap_Kd baseColor.{suffix}\n'.encode(), source, 'Base-colour material conversion; PBR channels remain in the original GLB')
     stl = bytearray(b'Microsoft Avocado CC0 / Khronos'.ljust(80, b'\0') + struct.pack('<I', len(indices) // 3))
     for i in range(0, len(indices), 3):
@@ -142,14 +162,30 @@ def convert_avocado(glb_path):
         n = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
         length = math.sqrt(sum(x*x for x in n)) or 1
         stl += struct.pack('<12fH', *(x/length for x in n), *(x for p in points for x in p), 0)
-    save('stl/Avocado.stl', stl, source, 'Binary STL conversion; colour is unavailable in STL')
+    save('stl/Avocado.stl', stl, source, 'Binary STL conversion with source node placement baked; colour is unavailable in STL')
     ply = ['ply', 'format ascii 1.0', 'comment Microsoft Avocado CC0 / Khronos', f'element vertex {len(pos)}',
            'property float x', 'property float y', 'property float z', f'element face {len(indices)//3}',
            'property list uchar int vertex_indices', 'end_header']
     ply += [' '.join(map(str, p)) for p in pos]
     ply += ['3 ' + ' '.join(map(str, indices[i:i+3])) for i in range(0, len(indices), 3)]
-    save('ply/Avocado.ply', ('\n'.join(ply) + '\n').encode(), source, 'Mesh PLY conversion; original topology retained')
+    save('ply/Avocado.ply', ('\n'.join(ply) + '\n').encode(), source, 'Mesh PLY conversion with source node placement baked; original topology retained')
     print(f'Avocado conversions: {len(pos)} vertices / {len(indices)//3} triangles', flush=True)
+
+
+def repair_avocado():
+    """Regenerate local derived samples and migrate manifest paths without downloading again."""
+    manifest = DEST / 'sources.json'
+    records = json.loads(manifest.read_text()) if manifest.is_file() else []
+    for record in records:
+        if record['file'].startswith('models/'):
+            record['file'] = 'asset/' + record['file'][len('models/'):]
+        record['file'] = record['file'].replace('asset/high_quality/', 'asset/', 1)
+    convert_avocado(DEST / 'glb/Avocado.glb')
+    updates = {record['file']: record for record in RECORDS}
+    existing = {record['file'] for record in records}
+    records = [updates.get(record['file'], record) for record in records]
+    records += [record for name, record in updates.items() if name not in existing]
+    manifest.write_text(json.dumps(records, indent=2, ensure_ascii=False))
 
 
 def main():
@@ -182,4 +218,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repair-avocado', action='store_true', help='Repair existing Avocado OBJ and update the source manifest offline')
+    args = parser.parse_args()
+    if args.repair_avocado:
+        repair_avocado()
+    else:
+        main()

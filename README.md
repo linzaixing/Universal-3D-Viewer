@@ -26,63 +26,45 @@
 - 普通点云仅在确实生成了网格后提供实体、线框和网格导出；大点云或无法网格化的稀疏点云保留原始点显示及点云导出。单零件隐藏无效的爆炸入口。
 - URDF 按米制定义载入，查看器统一换算为毫米；缺失网格时明确指出资源文件，避免用小方块冒充完整机器人。
 
-## 样张模型（`models/`）
+## 样张资源（`asset/`）
 
-### 推荐：新采集的高质量样张
-
-优先使用 `models/high_quality/`。新样张的下载地址、字节数、SHA-256 和格式转换说明见 [sources.json](models/high_quality/sources.json)。
+模型、材质、贴图及许可证按格式直接存放在 `asset/` 下。当前资源库已精简，以下路径对应实际保留的样张。
 
 | 样张 | 路径 | 来源与说明 |
 | --- | --- | --- |
-| **FANUC LR Mate 200iD 六轴机械臂** | `models/high_quality/urdf/fanuc_lrmate200id/` | ROS-Industrial，BSD；完整六关节运动链、7 份视觉 STL 和 7 份碰撞 STL，保留原始网格与运动学参数 |
-| Avocado 带贴图 GLB | `models/high_quality/glb/Avocado.glb` | Khronos / Microsoft，CC0；原始 PBR 贴图 |
-| BoomBox 带贴图 GLB | `models/high_quality/glb/BoomBox.glb` | Khronos / Microsoft，CC0；包含法线、金属粗糙度及发光贴图 |
-| BoomBox 外部资源 glTF | `models/high_quality/gltf/BoomBox/` | 原始 glTF、BIN 及四张贴图，完整资源包 |
-| Avocado OBJ + MTL + 贴图 | `models/high_quality/obj/Avocado/` | 从同源 GLB 转换，保留原始 UV、法线与基础颜色贴图；完整 PBR 仍在 GLB 中 |
-| Avocado STL / 网格 PLY | `models/high_quality/stl/Avocado.stl`、`models/high_quality/ply/Avocado.ply` | 同源模型格式转换，保留拓扑；STL 不含颜色 |
-| 高精度兔子网格 | `models/high_quality/ply/BunnyMesh.ply` | Open3D 参考数据集，原始文件及官方 MD5 校验 |
-| 鹰扫描点云 | `models/high_quality/ply/EaglePointCloud.ply` | Open3D 参考数据集，原始文件及官方 MD5 校验 |
-| KUKA KR600 机械臂 CAD | `models/high_quality/step/KR600_R2830-4.stp` | pythonocc-demos 的完整 STEP 工程样张；静态 CAD，不含 URDF 关节 |
-| 双缸发动机装配 | `models/high_quality/glb/2CylinderEngine.glb` | pythonocc-demos 多零件装配样张，用于模型树与爆炸图 |
-| 公寓 3DGS | `models/high_quality/sog/apartment.sog` | PlayCanvas / Stephane Agullo，CC-BY-4.0；随附原作者与许可证说明 |
+| **FANUC LR Mate 200iD 六轴机械臂** | `asset/urdf/fanuc_lrmate200id/` | ROS-Industrial，BSD；完整六关节运动链、7 份视觉 STL 和 7 份碰撞 STL |
+| Avocado STL | `asset/stl/Avocado.stl` | Khronos / Microsoft，CC0；由 GLB 转换，STL 不含贴图 |
+| 高精度兔子网格 | `asset/ply/BunnyMesh.ply` | Open3D 参考数据集 |
+| 鹰扫描点云 | `asset/ply/EaglePointCloud.ply` | Open3D 参考数据集 |
+| OBJ + MTL + 贴图 | `asset/obj/male02/` | three.js 示例模型 |
+| OBJ 几何样张 | `asset/obj/cerberus/Cerberus.obj` | three.js 示例模型，上游未提供配套 MTL |
+| GLB | `asset/glb/Duck.glb` | Khronos glTF-Sample-Assets |
+| glTF + BIN + 贴图 | `asset/gltf/BoxTextured/` | Khronos glTF-Sample-Assets |
+| 3DGS SPLAT | `asset/splat/nike.splat` | Hugging Face cakewalk/splat-data |
+| 3DGS SOG | `asset/sog/skull.sog` | PlayCanvas Engine 示例样张 |
+| 3MF | `asset/3mf/cube_gears.3mf` | 3MF Consortium 3mf-samples |
+| FBX | `asset/fbx/Samba Dancing.fbx` | three.js 示例模型 |
+| STEP | `asset/step/as1_pe_203.stp` | tpaviot/pythonocc-demos |
+| IGES | `asset/iges/surf114.igs` | tpaviot/pythonocc-demos |
+| BREP | `asset/brep/Motor-c.brep` | tpaviot/pythonocc-demos |
 
 **机械臂使用方法**：将 `fanuc_lrmate200id` 整个目录拖入视口，或点击“打开文件夹”选择该目录；不要只选其中的 URDF。目录拖放会递归读取子目录并保留相对路径，视觉/碰撞网格作为 URDF 的依赖加载，许可证和 Xacro 等说明文件不会被当成模型。加载后左侧显示六个关节滑杆，拖动即可操作机械臂。
 
 ![六轴机械臂加载效果](screenshots/fanuc-six-axis.png)
 
-重新下载及生成推荐样张：
+下载扩展样张并写入 `asset/`，同时生成来源和校验清单：
 
 ```bash
 python3 tools/fetch_sample_models.py
 ```
 
-下列既有样张继续保留用于兼容性回归。它们与推荐样张分别记录来源；Open3D 数据集按其原始来源的使用条款使用。
+如已取得 `asset/glb/Avocado.glb`，可离线生成修正后的 OBJ 并更新样张校验信息：
 
-`models/` 下按格式各放一份来自开源仓库或公开平台的样张，用于本地回归验证；均可直接拖入视口（OBJ / glTF / URDF 请用“打开文件夹”带上伴随文件）。
+```bash
+python3 tools/fetch_sample_models.py --repair-avocado
+```
 
-| 格式 | 文件 | 来源 |
-| --- | --- | --- |
-| STL（二进制） | `models/stl/pr2_head_pan.stl` | three.js 示例模型 |
-| OBJ + MTL + 贴图 | `models/obj/male02/` | three.js 示例模型 |
-| PLY（网格） | `models/ply_mesh/dolphins.ply` | three.js 示例模型 |
-| PLY（3DGS 高斯） | `models/ply_3dgs/luigi.ply` | Hugging Face `dylanebert/3dgs` |
-| SPLAT | `models/splat/nike.splat` | Hugging Face `cakewalk/splat-data` |
-| SPZ | `models/spz/hornedlizard.spz` | Niantic `spz` samples |
-| KSPLAT | `models/ksplat/floorplan.ksplat` | GitHub `krishBuilds/vrestate-ksplat-viewer` |
-| SOG | `models/sog/skull.sog` | PlayCanvas Engine `examples/assets/splats` |
-| 3MF | `models/3mf/cube_gears.3mf` | 3MF Consortium `3mf-samples` |
-| FBX | `models/fbx/Samba Dancing.fbx` | three.js 示例模型 |
-| URDF | `models/urdf/06-flexible.urdf` | ROS `urdf_tutorial` |
-| STEP | `models/step/as1_pe_203.stp` | `tpaviot/pythonocc-demos` |
-| IGES | `models/iges/surf114.igs` | `tpaviot/pythonocc-demos` |
-| BREP | `models/brep/Motor-c.brep` | `tpaviot/pythonocc-demos` |
-| GLB | `models/glb/Duck.glb` | Khronos `glTF-Sample-Assets` |
-| glTF（外部 .bin + 贴图） | `models/gltf/BoxTextured/` | Khronos `glTF-Sample-Assets` |
-| XYZ 点云 | `models/xyz/data.xyz` | PDAL `test/data/gdal` |
-| PCD 点云 | `models/pcd/bunny.pcd` | PCL `test` |
-| LAS 点云 | `models/las/1.2-with-color.las` | PDAL `test/data/las` |
-
-> 说明：`models/obj/cerberus/Cerberus.obj`（上游无 MTL）与 `models/spz/biker.spz`（SPZ v4，当前解析器支持 v1–v3）为抓取过程中的附加样本，未列入上表。
+OBJ、glTF 和 URDF 请带上配套资源整目录载入。数据集按其原始来源的使用条款使用。
 
 ## 构建与测试
 
@@ -91,6 +73,7 @@ python3 build_standalone.py          # 打包生成自包含单文件 index.html
 python3 serve.py --port 8788         # 可选：启动支持路径加载的本地回环服务
 python3 -m unittest tests.test_universal_viewer -v
 python3 -m unittest tests.test_model_session -v  # 状态重置、能力隐藏、六轴机械臂与新样张
+python3 -m unittest tests.test_avocado_texture -v  # 保留 Avocado GLB/OBJ 时验证贴图方向，未保留时跳过
 ```
 
 技术栈：Three.js 0.185.1（vendored）、occt-import-js（WASM）、WebGL2 GLSL3 3DGS 渲染管线 + Web Worker 异步基数排序、esbuild 打包、Lucide 图标；测试使用 Playwright + Chromium 端到端验证。

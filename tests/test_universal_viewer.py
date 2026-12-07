@@ -337,7 +337,7 @@ class UniversalViewerTests(unittest.TestCase):
 
     def _scene_archive_removed(self):
         self.skipTest("场景存档功能已移除")
-        glb = ROOT / "models" / "v8_assembly_parts.glb"
+        glb = ROOT / "asset" / "v8_assembly_parts.glb"
         if not glb.is_file():
             self.skipTest("v8_assembly_parts.glb missing")
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -675,9 +675,9 @@ class UniversalViewerTests(unittest.TestCase):
             urdf_p = td / "arm.urdf"
             write_test_urdf(urdf_p)
 
-            step_p = ROOT / "models" / "step" / "as1_pe_203.stp"
-            igs_p = ROOT / "models" / "iges" / "surf114.igs"
-            brep_p = ROOT / "models" / "brep" / "Motor-c.brep"
+            step_p = ROOT / "asset" / "step" / "as1_pe_203.stp"
+            igs_p = ROOT / "asset" / "iges" / "surf114.igs"
+            brep_p = ROOT / "asset" / "brep" / "Motor-c.brep"
 
             errors = []
             with sync_playwright() as playwright:
