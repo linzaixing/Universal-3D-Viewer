@@ -21,7 +21,7 @@
     <img src="https://github.com/linzaixing/Universal-3D-Viewer/actions/workflows/build-desktop.yml/badge.svg" alt="CI" />
   </a>
   <a href="https://github.com/linzaixing/Universal-3D-Viewer/releases">
-    <img src="https://img.shields.io/badge/release-v1.5.3-0b8888" alt="Latest release" />
+    <img src="https://img.shields.io/badge/release-v1.5.4-0b8888" alt="Latest release" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/linzaixing/Universal-3D-Viewer" alt="License" />

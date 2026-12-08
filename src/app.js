@@ -152,7 +152,11 @@ scene.add(modelRoot);
 const measureGroup = new THREE.Group();
 scene.add(measureGroup);
 
+// 桌面端默认关闭 3DGS 入场动画：载入后直接呈现完整模型，
+// 避免动画中间态（高斯尚未汇聚）被误判为渲染不完整。网页版保留该演示效果。
+const DEFAULT_SPLAT_ANIM_MODE = getTauriInvoke() ? "none" : "gather";
 const splatCompositor = new GlobalSplatCompositor(scene, renderer, markDirty);
+splatCompositor.setAnimMode(DEFAULT_SPLAT_ANIM_MODE);
 
 const parts = [];
 // 已载入的图片伴随文件（用于零件属性里手动指定贴图）
@@ -1415,8 +1419,8 @@ function clearAllParts() {
   renderer.localClippingEnabled = false;
   splatCompositor.clipActive = false;
   splatCompositor.shConvention = 1;
-  splatCompositor.animMode = "gather";
-  if (splatAnimSelect) splatAnimSelect.value = "gather";
+  splatCompositor.animMode = DEFAULT_SPLAT_ANIM_MODE;
+  if (splatAnimSelect) splatAnimSelect.value = DEFAULT_SPLAT_ANIM_MODE;
   splatCompositor.finishAnimation();
   perspCam.fov = 40;
   perspCam.zoom = 1;

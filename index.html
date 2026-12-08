@@ -1193,7 +1193,7 @@
     </main>
     <footer class="footer">
       <span class="status-wrap"><span id="status-dot" class="status-dot" aria-hidden="true"></span><span id="status-line">未加载模型</span></span>
-      <span>v1.5.3 · 本地工具 · 不上传文件</span>
+      <span>v1.5.4 · 本地工具 · 不上传文件</span>
     </footer>
     <div id="toast" class="toast" hidden></div>
   </div>
@@ -40383,7 +40383,9 @@ self.onmessage = e => {
   scene.add(modelRoot);
   var measureGroup = new Group();
   scene.add(measureGroup);
+  var DEFAULT_SPLAT_ANIM_MODE = getTauriInvoke() ? "none" : "gather";
   var splatCompositor = new GlobalSplatCompositor(scene, renderer, markDirty);
+  splatCompositor.setAnimMode(DEFAULT_SPLAT_ANIM_MODE);
   var parts = [];
   var imageFiles = /* @__PURE__ */ new Map();
   var textureCache = /* @__PURE__ */ new Map();
@@ -41541,8 +41543,8 @@ self.onmessage = e => {
     renderer.localClippingEnabled = false;
     splatCompositor.clipActive = false;
     splatCompositor.shConvention = 1;
-    splatCompositor.animMode = "gather";
-    if (splatAnimSelect) splatAnimSelect.value = "gather";
+    splatCompositor.animMode = DEFAULT_SPLAT_ANIM_MODE;
+    if (splatAnimSelect) splatAnimSelect.value = DEFAULT_SPLAT_ANIM_MODE;
     splatCompositor.finishAnimation();
     perspCam.fov = 40;
     perspCam.zoom = 1;
