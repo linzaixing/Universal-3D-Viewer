@@ -141,6 +141,8 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Universal 3D Viewer Desktop (${{ steps.meta.outputs.tag }})
           body: |
+            **版本：${{ steps.meta.outputs.tag }}**
+
             Desktop builds for **Windows (WebView2)** and **Linux (WebKitGTK)**:
             - `Universal-3D-Viewer-windows-x64-setup.exe`: Windows NSIS 安装包（支持文件关联双击打开）
             - `Universal-3D-Viewer-windows-x64-portable.exe`: Windows 单文件便携版
