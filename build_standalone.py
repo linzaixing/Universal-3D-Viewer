@@ -60,6 +60,36 @@ def bundle_app() -> str:
     return result.stdout.replace("</script", "<\\/script")
 
 
+SAMPLE_ASSETS = (
+    Path("asset/glb/Duck.glb"),
+    Path("asset/sog/skull.sog"),
+    Path("asset/urdf/ur5_urdf"),
+)
+
+
+def copy_sample_assets(target_dir: Path) -> list[Path]:
+    """桌面版通过应用协议访问 frontendDist，因此需要把首页演示样张一起复制过去。"""
+    copied: list[Path] = []
+    for rel in SAMPLE_ASSETS:
+        source = ROOT / rel
+        if not source.exists():
+            continue
+        destination = target_dir / rel
+        if source.is_dir():
+            for item in source.rglob("*"):
+                if not item.is_file() or item.suffix == ".py":
+                    continue
+                out = destination / item.relative_to(source)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, out)
+                copied.append(out)
+        else:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+            copied.append(destination)
+    return copied
+
+
 def build_standalone(output_path: Path = ROOT / "index.html") -> Path:
     template = TEMPLATE.read_text(encoding="utf-8")
     lucide = (ROOT / "vendor" / "lucide.min.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
@@ -87,6 +117,9 @@ def build_standalone(output_path: Path = ROOT / "index.html") -> Path:
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(document, encoding="utf-8")
+    if output_path.parent.resolve() != ROOT.resolve():
+        copied = copy_sample_assets(output_path.parent)
+        print(f"Copied {len(copied)} sample asset files into {output_path.parent}")
     return output_path
 
 

@@ -2171,10 +2171,13 @@ if (sampleActions && location.protocol !== "file:") {
     if (!button || button.disabled) return;
     const sample = SAMPLE_MODELS.find(item => item.id === button.dataset.sample);
     if (!sample) return;
+    // 桌面版把样张打包进应用资源，必须走应用协议读取；相对路径会落到本地文件命令而找不到文件。
+    const sampleUrl = new URL(sample.path, location.href).href;
+    if (!/^https?:/i.test(sampleUrl)) return;
     const buttons = [...sampleActions.querySelectorAll("button")];
     buttons.forEach(item => { item.disabled = true; });
     try {
-      await loadPath(sample.path);
+      await loadPath(sampleUrl);
     } finally {
       buttons.forEach(item => { item.disabled = false; });
     }

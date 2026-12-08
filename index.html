@@ -1193,7 +1193,7 @@
     </main>
     <footer class="footer">
       <span class="status-wrap"><span id="status-dot" class="status-dot" aria-hidden="true"></span><span id="status-line">未加载模型</span></span>
-      <span>v1.5.1 · 本地工具 · 不上传文件</span>
+      <span>v1.5.2 · 本地工具 · 不上传文件</span>
     </footer>
     <div id="toast" class="toast" hidden></div>
   </div>
@@ -42240,12 +42240,14 @@ self.onmessage = e => {
       if (!button || button.disabled) return;
       const sample = SAMPLE_MODELS.find((item) => item.id === button.dataset.sample);
       if (!sample) return;
+      const sampleUrl = new URL(sample.path, location.href).href;
+      if (!/^https?:/i.test(sampleUrl)) return;
       const buttons = [...sampleActions.querySelectorAll("button")];
       buttons.forEach((item) => {
         item.disabled = true;
       });
       try {
-        await loadPath(sample.path);
+        await loadPath(sampleUrl);
       } finally {
         buttons.forEach((item) => {
           item.disabled = false;
