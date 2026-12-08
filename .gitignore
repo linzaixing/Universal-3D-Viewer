@@ -40,5 +40,15 @@ src-tauri/target/
 Universal-3D-Viewer-windows-x64-*.exe
 Universal-Model-Viewer-windows-x64-*.exe
 
-# ===== 大体积样张资源（已独立发布到 GitHub Release，不随仓库跟踪） =====
-asset/
+# ===== 大体积样张资源（仅保留首页 3 个轻量默认样张约 5.6 MB，其余已发布至 Release） =====
+asset/*
+!asset/glb/
+asset/glb/*
+!asset/glb/Duck.glb
+!asset/sog/
+asset/sog/*
+!asset/sog/skull.sog
+!asset/urdf/
+asset/urdf/*
+!asset/urdf/ur5_urdf/
+!asset/urdf/ur5_urdf/**
