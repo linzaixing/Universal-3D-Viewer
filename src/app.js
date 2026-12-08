@@ -2164,7 +2164,8 @@ const SAMPLE_MODELS = [
   { id: "sog", path: "asset/sog/skull.sog" },
 ];
 const sampleActions = document.getElementById("sample-actions");
-if (sampleActions && location.protocol !== "file:") {
+// 桌面端按需提供默认演示样张会与本地工作流冲突，只在浏览器版本展示。
+if (sampleActions && location.protocol !== "file:" && !getTauriInvoke()) {
   sampleActions.hidden = false;
   sampleActions.addEventListener("click", async event => {
     const button = event.target.closest("button[data-sample]");

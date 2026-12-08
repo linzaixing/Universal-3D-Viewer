@@ -1,6 +1,6 @@
 [package]
 name = "universal-3d-viewer"
-version = "1.5.2"
+version = "1.5.3"
 description = "Universal 3D CAD, Robotics & 3DGS Desktop Viewer"
 authors = ["linzaixing"]
 edition = "2021"

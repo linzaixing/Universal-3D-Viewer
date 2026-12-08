@@ -1193,7 +1193,7 @@
     </main>
     <footer class="footer">
       <span class="status-wrap"><span id="status-dot" class="status-dot" aria-hidden="true"></span><span id="status-line">未加载模型</span></span>
-      <span>v1.5.2 · 本地工具 · 不上传文件</span>
+      <span>v1.5.3 · 本地工具 · 不上传文件</span>
     </footer>
     <div id="toast" class="toast" hidden></div>
   </div>
@@ -42233,7 +42233,7 @@ self.onmessage = e => {
     { id: "sog", path: "asset/sog/skull.sog" }
   ];
   var sampleActions = document.getElementById("sample-actions");
-  if (sampleActions && location.protocol !== "file:") {
+  if (sampleActions && location.protocol !== "file:" && !getTauriInvoke()) {
     sampleActions.hidden = false;
     sampleActions.addEventListener("click", async (event) => {
       const button = event.target.closest("button[data-sample]");
