@@ -67,6 +67,8 @@ const measureToggle = document.getElementById("measure-toggle");
 const measureOutput = document.getElementById("measure-output");
 const projToggle = document.getElementById("proj-toggle");
 const displayModeSelect = document.getElementById("display-mode");
+const splatAnimSelect = document.getElementById("splat-anim-mode");
+const splatAnimReplay = document.getElementById("splat-anim-replay");
 const gridToggle = document.getElementById("grid-toggle");
 const undoBtn = document.getElementById("undo-btn");
 const redoBtn = document.getElementById("redo-btn");
@@ -480,6 +482,9 @@ function registerPart(name, object3d, source = name) {
     if (material.vertexColors) material.color.set("#ffffff");
     else material.color.set(color);
     buildPointCloudMeshForPart(part);
+  }
+  if (isSplat && object3d.userData.parsedSplat?.shConvention !== undefined) {
+    splatCompositor.shConvention = object3d.userData.parsedSplat.shConvention;
   }
   applyMaterialModeToPart(part);
   object3d.userData.partId = part.id;
@@ -1159,6 +1164,7 @@ function renderPartProps() {
   if (part.isSplat && part.maxShDegree > 0) {
     const shSelect = document.createElement("select");
     shSelect.className = "prop-select";
+    shSelect.setAttribute("aria-label", `${part.name} SH等级`);
     for (let d = 0; d <= part.maxShDegree; d++) {
       const opt = document.createElement("option");
       opt.value = String(d);
@@ -1168,9 +1174,70 @@ function renderPartProps() {
     }
     shSelect.addEventListener("change", () => {
       setPartShDegree(part.id, Number(shSelect.value));
-      renderPartProps();
     });
     addRow("SH 等级", shSelect);
+
+    const convSelect = document.createElement("select");
+    convSelect.className = "prop-select";
+    convSelect.setAttribute("aria-label", "3DGS SH 轴序");
+    for (const [val, label] of [["1", "标准 3DGS (COLMAP)"], ["0", "e3nn (PanSplat)"]]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      if (String(splatCompositor.shConvention) === val) opt.selected = true;
+      convSelect.appendChild(opt);
+    }
+    convSelect.addEventListener("change", () => {
+      splatCompositor.shConvention = Number(convSelect.value) | 0;
+      markDirty();
+    });
+    addRow("SH 轴序", convSelect);
+
+    if (part.renderStructure) {
+      const pipeInfo = document.createElement("div");
+      pipeInfo.id = "render-pipeline-info";
+      pipeInfo.className = "sh-pipeline-badge";
+      pipeInfo.textContent = part.renderStructure.summary;
+      partProps.appendChild(pipeInfo);
+    }
+  }
+
+  if (part.isSplat) {
+    const animRowWrap = document.createElement("div");
+    animRowWrap.style.display = "flex";
+    animRowWrap.style.gap = "6px";
+    animRowWrap.style.flex = "1";
+    const animSel = document.createElement("select");
+    animSel.className = "prop-select";
+    animSel.setAttribute("aria-label", "3DGS 入场动画（属性）");
+    for (const [val, label] of [["gather", "粒子汇聚"], ["wave", "点云扫描波"], ["stagger", "稀疏渐密"], ["none", "关闭"]]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      if (splatCompositor.animMode === val) opt.selected = true;
+      animSel.appendChild(opt);
+    }
+    animSel.addEventListener("change", () => {
+      if (splatAnimSelect) splatAnimSelect.value = animSel.value;
+      splatCompositor.setAnimMode(animSel.value);
+    });
+    const replayBtn = document.createElement("button");
+    replayBtn.type = "button";
+    replayBtn.className = "toggle-button";
+    replayBtn.style.height = "26px";
+    replayBtn.style.padding = "0 8px";
+    replayBtn.textContent = "重播";
+    replayBtn.addEventListener("click", () => {
+      if (splatCompositor.animMode === "none") {
+        animSel.value = "gather";
+        if (splatAnimSelect) splatAnimSelect.value = "gather";
+        splatCompositor.setAnimMode("gather");
+      } else {
+        splatCompositor.startAnimation();
+      }
+    });
+    animRowWrap.append(animSel, replayBtn);
+    addRow("入场动画", animRowWrap);
   }
 
   const actions = document.createElement("div");
@@ -1199,15 +1266,12 @@ function setPartShDegree(idOrName, degree) {
   part.shDegree = clamped;
   part.renderStructure = describeShPipeline(clamped, part.splatCount);
   part.object.userData.shDegree = clamped;
+  splatCompositor.finishAnimation();
   splatCompositor.markDirty();
-  const row = partsList.querySelector(`.part-row[data-part="${part.id}"]`);
+  const row = partsList.querySelector(`.tree-row[data-part="${part.id}"]`);
   if (row) {
-    const sel = row.querySelector(".sh-row select");
-    if (sel) sel.value = String(part.shDegree);
-    const badge = row.querySelector(".sh-pipeline-badge");
-    if (badge) badge.textContent = part.renderStructure.summary;
-    const titleBtn = row.querySelector(".part-name");
-    if (titleBtn) titleBtn.textContent = `${part.name} (3DGS SH${part.shDegree})`;
+    const titleBtn = row.querySelector(".tree-name");
+    if (titleBtn) titleBtn.title = `${part.name} · ${part.splatCount.toLocaleString()} 高斯 · SH${part.shDegree}`;
   }
   if (selected === part) selectPart(part.id);
   summarize();
@@ -1350,6 +1414,10 @@ function clearAllParts() {
   }
   renderer.localClippingEnabled = false;
   splatCompositor.clipActive = false;
+  splatCompositor.shConvention = 1;
+  splatCompositor.animMode = "gather";
+  if (splatAnimSelect) splatAnimSelect.value = "gather";
+  splatCompositor.finishAnimation();
   perspCam.fov = 40;
   perspCam.zoom = 1;
   orthoCam.zoom = 1;
@@ -1932,6 +2000,7 @@ async function loadFiles(files) {
     if (generation !== loadGeneration) return;
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
+    if (parts.some(p => p.isSplat)) splatCompositor.startAnimation();
     document.body.dataset.viewerReady = "true";
     loadState.hidden = true;
     if (missing.length) {
@@ -2003,6 +2072,7 @@ async function loadPath(path, replace = true) {
       if (generation !== loadGeneration) return;
       frameView();
       selectPart(parts[parts.length - 1]?.id ?? null);
+      if (parts.some(p => p.isSplat)) splatCompositor.startAnimation();
       document.body.dataset.viewerReady = "true";
       loadState.hidden = true;
     } catch (error) {
@@ -2058,6 +2128,7 @@ async function loadPath(path, replace = true) {
     if (generation !== loadGeneration) return;
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
+    if (parts.some(p => p.isSplat)) splatCompositor.startAnimation();
     document.body.dataset.viewerReady = "true";
     loadState.hidden = true;
   } catch (error) {
@@ -2087,9 +2158,6 @@ document.getElementById("file-input").addEventListener("change", event => {
 document.getElementById("open-button").addEventListener("click", () => {
   document.getElementById("file-input").click();
 });
-document.getElementById("open-folder").addEventListener("click", () => {
-  document.getElementById("folder-input").click();
-});
 const SAMPLE_MODELS = [
   { id: "urdf", path: "asset/urdf/ur5_urdf/ur5.urdf" },
   { id: "glb", path: "asset/glb/Duck.glb" },
@@ -2112,6 +2180,9 @@ if (sampleActions && location.protocol !== "file:") {
     }
   });
 }
+document.getElementById("open-folder").addEventListener("click", () => {
+  document.getElementById("folder-input").click();
+});
 document.getElementById("folder-input").addEventListener("change", event => {
   loadFiles([...event.target.files]);
   event.target.value = "";
@@ -2378,6 +2449,20 @@ displayModeSelect.addEventListener("change", () => {
   displayMode = displayModeSelect.value;
   applyDisplayMode();
 });
+splatAnimSelect?.addEventListener("change", () => {
+  splatCompositor.setAnimMode(splatAnimSelect.value);
+  if (selected?.isSplat) renderPartProps();
+});
+splatAnimReplay?.addEventListener("click", () => {
+  if (!parts.some(p => p.isSplat)) return;
+  if (splatCompositor.animMode === "none") {
+    splatCompositor.setAnimMode("gather");
+    if (splatAnimSelect) splatAnimSelect.value = "gather";
+    if (selected?.isSplat) renderPartProps();
+  } else {
+    splatCompositor.startAnimation();
+  }
+});
 gridToggle.addEventListener("click", () => {
   grid.visible = !grid.visible;
   gridToggle.setAttribute("aria-pressed", String(grid.visible));
@@ -2462,8 +2547,9 @@ renderer.setAnimationLoop(() => {
     markDirty();
   }
   const moved = controls.update();
-  if (!moved && !renderDirty) return;
-  renderDirty = moved;
+  const animatingSplat = splatCompositor.isAnimating();
+  if (!moved && !renderDirty && !animatingSplat) return;
+  renderDirty = moved || animatingSplat;
   const t0 = performance.now();
   const camDist = Math.max(1e-3, activeCam.position.distanceTo(controls.target));
   const desiredNear = Math.max(1e-4, camDist * 0.002);
@@ -2473,7 +2559,7 @@ renderer.setAnimationLoop(() => {
     activeCam.far = desiredFar;
     activeCam.updateProjectionMatrix();
   }
-  splatCompositor.prepareFrame(activeCam, isInteracting, lastDrawMs);
+  splatCompositor.prepareFrame(activeCam, isInteracting);
   renderer.render(scene, activeCam);
   drawAxisGizmo();
   lastDrawMs = performance.now() - t0;
@@ -2506,6 +2592,13 @@ window.viewerDebug = {
     return part ? part.renderStructure : null;
   },
   splatInstanceCount: () => splatCompositor.geom?.instanceCount ?? 0,
+  setSplatAnimMode: mode => {
+    if (splatAnimSelect) splatAnimSelect.value = mode;
+    splatCompositor.setAnimMode(mode);
+  },
+  replaySplatAnimation: () => splatCompositor.startAnimation(),
+  finishSplatAnimation: () => splatCompositor.finishAnimation(),
+  splatAnimMorph: () => splatCompositor.animMorph,
   drawMs: () => lastDrawMs,
   splatStats: () => ({ ...splatCompositor.stats }),
   splatUniforms: () => splatCompositor.mat ? {

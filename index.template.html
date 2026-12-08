@@ -1087,6 +1087,17 @@
               <option value="points">点云</option>
             </select>
           </label>
+          <label class="menu-row" data-capability="splat"><span>入场动画</span>
+            <select id="splat-anim-mode" aria-label="3DGS 入场动画">
+              <option value="gather" selected>粒子汇聚成型</option>
+              <option value="wave">点云扫描波</option>
+              <option value="stagger">稀疏骨架渐密</option>
+              <option value="none">关闭动画</option>
+            </select>
+          </label>
+          <div class="menu-row menu-buttons" data-capability="splat">
+            <button id="splat-anim-replay" type="button" title="重播当前 3DGS 入场动画">重播入场动画</button>
+          </div>
           <div class="menu-row menu-buttons">
             <button id="proj-toggle" type="button" title="切换透视 / 正交投影 (P)" aria-pressed="false">透视</button>
             <button id="grid-toggle" type="button" title="显示或隐藏参考网格 (G)" aria-pressed="true">网格</button>
@@ -1182,7 +1193,7 @@
     </main>
     <footer class="footer">
       <span class="status-wrap"><span id="status-dot" class="status-dot" aria-hidden="true"></span><span id="status-line">未加载模型</span></span>
-      <span>v1.3.0 · 本地工具 · 不上传文件</span>
+      <span>v1.5.0 · 本地工具 · 不上传文件</span>
     </footer>
     <div id="toast" class="toast" hidden></div>
   </div>

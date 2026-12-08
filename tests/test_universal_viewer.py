@@ -438,9 +438,10 @@ class UniversalViewerTests(unittest.TestCase):
                 "end_header\n"
             ).encode("ascii")
             rows = []
-            for px, fdc in ((-1.5, (1.5, -1.0, -1.0)), (1.5, (-1.0, 1.5, -1.0))):
+            for px, fdc, ch_off in ((-1.5, (1.0, -1.5, -1.5), 0), (1.5, (-1.5, 1.0, -1.5), 24)):
                 rest = [0.0] * 72
-                rest[0] = 0.35
+                rest[ch_off + 0] = -0.6
+                rest[ch_off + 19] = -2.0
                 row = [px, 0.0, 0.0, *fdc, *rest, 2.5, -1.5, -1.5, -1.5, 1.0, 0.0, 0.0, 0.0]
                 rows.append(struct.pack("<" + "f" * len(row), *row))
             ply_path.write_bytes(header + b"".join(rows))
@@ -459,16 +460,16 @@ class UniversalViewerTests(unittest.TestCase):
                 self.assertTrue(page.evaluate("window.viewerDebug.isGaussianPart('test_sh4.ply')"))
                 self.assertEqual(page.evaluate("window.viewerDebug.partMaxShDegree('test_sh4.ply')"), 4)
                 self.assertEqual(page.evaluate("window.viewerDebug.partShDegree('test_sh4.ply')"), 4)
-                self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 18)
+                self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 9)
 
                 # Switch SH degree via UI selector: SH4 -> SH1 -> SH0 and verify rendering pipeline changes cleanly
                 page.wait_for_function("document.getElementById('load-state').hidden")
-                sh_select = page.locator('#part-props select')
+                sh_select = page.get_by_label("test_sh4.ply SH等级")
                 self.assertEqual(sh_select.locator("option").count(), 5)
                 sh_select.select_option("1")
                 page.wait_for_timeout(200)
                 self.assertEqual(page.evaluate("window.viewerDebug.partShDegree('test_sh4.ply')"), 1)
-                self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 3)
+                self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 2)
                 self.assertIn("SH1", page.locator("#part-props").inner_text())
 
                 sh_select.select_option("0")
@@ -476,6 +477,13 @@ class UniversalViewerTests(unittest.TestCase):
                 self.assertEqual(page.evaluate("window.viewerDebug.partShDegree('test_sh4.ply')"), 0)
                 self.assertEqual(page.evaluate("window.viewerDebug.partRenderStructure('test_sh4.ply').texelsPerSplat"), 0)
                 self.assertIn("SH0", page.locator("#part-props").inner_text())
+                page.evaluate("""() => {
+                    const c = document.querySelector('#viewport canvas');
+                    const gl = c.getContext('webgl2');
+                    const d = new Uint8Array(c.width * c.height * 4);
+                    gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, d);
+                    window.__sh0Pixels = d;
+                }""")
 
                 sh_select.select_option("4")
                 page.wait_for_timeout(250)
@@ -484,16 +492,19 @@ class UniversalViewerTests(unittest.TestCase):
                     const gl = c.getContext('webgl2');
                     const data = new Uint8Array(c.width * c.height * 4);
                     gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, data);
-                    let redHits = 0, greenHits = 0;
+                    let redHits = 0, greenHits = 0, maxShDiff = 0;
+                    const sh0 = window.__sh0Pixels;
                     for (let i = 0; i < data.length; i += 4) {
                         if (data[i] > 160 && data[i + 1] < 100 && data[i + 2] < 100) redHits++;
                         if (data[i + 1] > 160 && data[i] < 100 && data[i + 2] < 100) greenHits++;
+                        for (let k = 0; k < 3; k++) maxShDiff = Math.max(maxShDiff, Math.abs(data[i + k] - sh0[i + k]));
                     }
-                    return { redHits, greenHits, err: gl.getError() };
+                    return { redHits, greenHits, maxShDiff, err: gl.getError() };
                 }""")
                 self.assertEqual(non_bg["err"], 0)
                 self.assertGreater(non_bg["redHits"], 50)
                 self.assertGreater(non_bg["greenHits"], 50)
+                self.assertGreater(non_bg["maxShDiff"], 30)
                 self.assertFalse(errors, errors)
                 browser.close()
 

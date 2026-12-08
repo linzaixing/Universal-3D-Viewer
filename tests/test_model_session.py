@@ -1,5 +1,6 @@
 """User-visible session reset and format capability regression checks."""
 import base64
+import struct
 import tempfile
 import threading
 import unittest
@@ -226,6 +227,65 @@ class ModelSessionTests(unittest.TestCase):
         self.assertTrue(self.page.locator('#material-mode').is_hidden())
         self.assertTrue(self.page.locator('#env-intensity').is_hidden())
         self.assertEqual(self.page.locator('#display-mode').input_value(), 'solid')
+        self.assertEqual(self.page.evaluate("window.viewerDebug.partMaxShDegree('skull.sog')"), 3)
+        self.assertEqual(self.page.get_by_label('skull.sog SH等级').locator('option').count(), 4)
+
+    def test_splat_depth_occlusion_against_mesh_and_entrance_animations(self):
+        p = self.page
+        td = Path(self.temp.name)
+        # Single bright red splat centered at (0, 0, 0)
+        splat = td / 'red_center.splat'
+        splat.write_bytes(struct.pack('<6f8B', 0.0, 0.0, 0.0, 0.8, 0.8, 0.8, 250, 15, 15, 250, 255, 128, 128, 128))
+        # Large quad mesh at z = +2 (in front of splat from front view)
+        wall = td / 'wall.obj'
+        wall.write_text('v -4 -4 2\nv 4 -4 2\nv 4 4 2\nv -4 4 2\nf 1 2 3\nf 1 3 4\n', encoding='utf-8')
+        # Verify initial load via file input actually starts entrance animation at morph < 0.5 and finishes at 1.0
+        self.load([splat, wall], 2)
+        m0 = p.evaluate('window.viewerDebug.splatAnimMorph()')
+        self.assertLess(m0, 0.5)
+        self.assertEqual(p.locator('#splat-anim-mode').input_value(), 'gather')
+        p.locator('.tree-row .tree-name').filter(has_text='red_center.splat').click()
+        self.assertEqual(p.locator('#part-props button:has-text("重播")').count(), 1)
+        p.wait_for_function('window.viewerDebug.splatAnimMorph() === 1.0', timeout=12000)
+        p.evaluate('window.viewerDebug.finishSplatAnimation()')
+        p.keyboard.press('1')  # front view (+Z looking toward origin)
+        p.wait_for_timeout(200)
+        # Wall at z=+2 is in front of splat at z=0, so red splat must be occluded
+        front_red = p.evaluate("""() => {
+            const c = document.querySelector('#viewport canvas');
+            const gl = c.getContext('webgl2');
+            const d = new Uint8Array(c.width * c.height * 4);
+            gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, d);
+            let red = 0;
+            for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i+1] < 80 && d[i+2] < 80) red++;
+            return { red, err: gl.getError() };
+        }""")
+        self.assertEqual(front_red['err'], 0)
+        self.assertEqual(front_red['red'], 0)
+
+        # From back view (-Z looking toward origin), splat at z=0 is in front of wall at z=+2 -> visible!
+        p.keyboard.press('2')
+        p.wait_for_timeout(200)
+        back_red = p.evaluate("""() => {
+            const c = document.querySelector('#viewport canvas');
+            const gl = c.getContext('webgl2');
+            const d = new Uint8Array(c.width * c.height * 4);
+            gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, d);
+            let red = 0;
+            for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i+1] < 80 && d[i+2] < 80) red++;
+            return red;
+        }""")
+        self.assertGreater(back_red, 500)
+
+        # Verify all 3 animation modes run cleanly and settle to morph=1.0, and hide when mesh-only loads
+        for mode in ('wave', 'gather', 'stagger'):
+            p.evaluate(f"window.viewerDebug.setSplatAnimMode('{mode}')")
+            p.wait_for_timeout(150)
+            p.wait_for_function('window.viewerDebug.splatAnimMorph() === 1.0', timeout=12000)
+
+        self.load([FIXTURES / 'cube_a.stl'])
+        p.locator('summary').filter(has_text='显示').click()
+        self.assertTrue(p.locator('#splat-anim-mode').is_hidden())
 
 
 if __name__ == "__main__":

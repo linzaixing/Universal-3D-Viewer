@@ -56,12 +56,14 @@ export function parsePlyHeader(buffer) {
   const props = [];
   let inVertex = false;
   let faceCount = 0;
+  let isOpenPano = false;
   for (const line of lines) {
     const w = line.split(/\s+/);
     if (w[0] === "format") format = w[1];
-    else if (w[0] === "comment" && w[1] === "openpano_fov") fov = parseFloat(w[2]) || 65;
-    else if (w[0] === "comment" && w[1] === "openpano_near") initialNear = parseFloat(w[2]);
+    else if (w[0] === "comment" && w[1] === "openpano_fov") { fov = parseFloat(w[2]) || 65; isOpenPano = true; }
+    else if (w[0] === "comment" && w[1] === "openpano_near") { initialNear = parseFloat(w[2]); isOpenPano = true; }
     else if (w[0] === "comment" && w[1] === "openpano_w2c" && w.length === 14) {
+      isOpenPano = true;
       initialW2c = new Float32Array(12);
       for (let i = 0; i < 12; i++) initialW2c[i] = parseFloat(w[i + 2]);
     } else if (w[0] === "element") {
@@ -76,7 +78,7 @@ export function parsePlyHeader(buffer) {
   const need = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
     "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"];
   const isGaussian = vertexCount > 0 && need.every(n => propNames.includes(n));
-  return { endHeaderIdx, format, vertexCount, fov, initialNear, initialW2c, props, propNames, isGaussian, hasFaces: faceCount > 0 };
+  return { endHeaderIdx, format, vertexCount, fov, initialNear, initialW2c, props, propNames, isGaussian, hasFaces: faceCount > 0, isOpenPano };
 }
 
 export function parseGaussianPly(buffer, header) {
@@ -157,6 +159,7 @@ export function parseGaussianPly(buffer, header) {
   return {
     data, shRest, shDegree, count: vertexCount,
     fov: header.fov, initialNear: header.initialNear, initialW2c: header.initialW2c,
+    shConvention: header.isOpenPano ? 0 : 1,
   };
 }
 
@@ -444,7 +447,7 @@ async function decodeImageBytes(bytes) {
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     bmp.close();
-    return out;
+    return { data: out, width: w, height: h };
   }
   const canvas = document.createElement("canvas");
   canvas.width = w;
@@ -452,7 +455,7 @@ async function decodeImageBytes(bytes) {
   const ctx = canvas.getContext("2d");
   ctx.drawImage(bmp, 0, 0);
   bmp.close();
-  return ctx.getImageData(0, 0, w, h).data;
+  return { data: ctx.getImageData(0, 0, w, h).data, width: w, height: h };
 }
 
 export async function parseSogFile(buffer) {
@@ -478,11 +481,11 @@ export async function parseSogFile(buffer) {
     if (!b) throw new Error(`.sog 缺少纹理 ${name}`);
     return decodeImageBytes(b);
   };
-  const meansL = await getTex(meta.means.files[0]);
-  const meansU = await getTex(meta.means.files[1]);
-  const quats = await getTex(meta.quats.files[0]);
-  const scales = await getTex(meta.scales.files[0]);
-  const sh0 = await getTex(meta.sh0.files[0]);
+  const meansL = (await getTex(meta.means.files[0])).data;
+  const meansU = (await getTex(meta.means.files[1])).data;
+  const quats = (await getTex(meta.quats.files[0])).data;
+  const scales = (await getTex(meta.scales.files[0])).data;
+  const sh0 = (await getTex(meta.sh0.files[0])).data;
 
   const mins = meta.means.mins || [-1, -1, -1];
   const maxs = meta.means.maxs || [1, 1, 1];
@@ -550,26 +553,32 @@ export async function parseSogFile(buffer) {
 
   let shDegree = 0;
   let shRest = null;
-  if (meta.shN?.files?.length >= 2 && meta.shN.codebook && meta.shN.bands >= 1) {
+  if (meta.shN?.files?.length >= 2 && meta.shN.codebook) {
     try {
-      const bands = Math.min(3, meta.shN.bands | 0);
-      const coeffsPerCh = (bands + 1) * (bands + 1) - 1;
-      const shNCode = meta.shN.codebook;
-      const centroids = await getTex(meta.shN.files[0]);
-      const labels = await getTex(meta.shN.files[1]);
-      shDegree = bands;
-      shRest = new Float32Array(count * coeffsPerCh * 3);
-      for (let i = 0; i < count; i++) {
-        const lp = i * 4;
-        const cIdx = labels[lp] | (labels[lp + 1] << 8);
-        const cBase = cIdx * coeffsPerCh * 4;
-        if (cBase + coeffsPerCh * 4 > centroids.length) continue;
-        const dstBase = i * coeffsPerCh * 3;
-        for (let k = 0; k < coeffsPerCh; k++) {
-          const cp = cBase + k * 4;
-          shRest[dstBase + k] = shNCode[centroids[cp]] ?? 0;
-          shRest[dstBase + coeffsPerCh + k] = shNCode[centroids[cp + 1]] ?? 0;
-          shRest[dstBase + coeffsPerCh * 2 + k] = shNCode[centroids[cp + 2]] ?? 0;
+      const centroidsTex = await getTex(meta.shN.files[0]);
+      const labels = (await getTex(meta.shN.files[1])).data;
+      const centroids = centroidsTex.data;
+      // SOG v2 frequently omits meta.shN.bands and encodes it via centroids width = 64 * coeffsPerCh
+      const widthCoeffs = Math.floor(centroidsTex.width / 64);
+      const inferredBands = { 3: 1, 8: 2, 15: 3, 24: 4 }[widthCoeffs] || 0;
+      const bands = Math.min(4, (meta.shN.bands | 0) || inferredBands);
+      if (bands >= 1) {
+        const coeffsPerCh = (bands + 1) * (bands + 1) - 1;
+        const shNCode = meta.shN.codebook;
+        shDegree = bands;
+        shRest = new Float32Array(count * coeffsPerCh * 3);
+        for (let i = 0; i < count; i++) {
+          const lp = i * 4;
+          const cIdx = labels[lp] | (labels[lp + 1] << 8);
+          const cBase = cIdx * coeffsPerCh * 4;
+          if (cBase + coeffsPerCh * 4 > centroids.length) continue;
+          const dstBase = i * coeffsPerCh * 3;
+          for (let k = 0; k < coeffsPerCh; k++) {
+            const cp = cBase + k * 4;
+            shRest[dstBase + k] = shNCode[centroids[cp]] ?? 0;
+            shRest[dstBase + coeffsPerCh + k] = shNCode[centroids[cp + 1]] ?? 0;
+            shRest[dstBase + coeffsPerCh * 2 + k] = shNCode[centroids[cp + 2]] ?? 0;
+          }
         }
       }
     } catch {
@@ -577,7 +586,7 @@ export async function parseSogFile(buffer) {
       shRest = null;
     }
   }
-  return { data, shRest, shDegree, count, fov: 65, initialNear: null, initialW2c: null };
+  return { data, shRest, shDegree, count, fov: 65, initialNear: null, initialW2c: null, shConvention: 1 };
 }
 
 export function encodeGaussianPly(part) {
@@ -636,19 +645,80 @@ export function encodeGaussianPly(part) {
   return out;
 }
 
+// ---------------- FP16 & Quaternion Packing Helpers ----------------
+
+const _packFbuf = new ArrayBuffer(4);
+const _packF32 = new Float32Array(_packFbuf);
+const _packU32 = new Uint32Array(_packFbuf);
+
+function floatToBits(v) {
+  _packF32[0] = v;
+  return _packU32[0];
+}
+
+function floatToHalf(val) {
+  _packF32[0] = val;
+  const x = _packU32[0];
+  const sign = (x >>> 16) & 0x8000;
+  let exp = ((x >>> 23) & 0xff) - 112;
+  let mant = x & 0x7fffff;
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    mant = (mant | 0x800000) >>> (1 - exp);
+    return sign | ((mant + 0x1000) >>> 13);
+  }
+  if (exp >= 31) {
+    if ((x & 0x7fffffff) > 0x7f800000) return sign | 0x7e00;
+    return sign | 0x7bff;
+  }
+  const rounded = mant + 0x1000;
+  if (rounded >= 0x800000) {
+    exp += 1;
+    if (exp >= 31) return sign | 0x7bff;
+    return sign | (exp << 10);
+  }
+  return sign | (exp << 10) | (rounded >>> 13);
+}
+
+function packHalf2(a, b) {
+  return (floatToHalf(a) | (floatToHalf(b) << 16)) >>> 0;
+}
+
+function packQuat32(qw, qx, qy, qz) {
+  const n = Math.hypot(qw, qx, qy, qz) || 1;
+  const q = [qw / n, qx / n, qy / n, qz / n];
+  let maxIdx = 0;
+  let maxAbs = Math.abs(q[0]);
+  for (let i = 1; i < 4; i++) {
+    const a = Math.abs(q[i]);
+    if (a > maxAbs) { maxAbs = a; maxIdx = i; }
+  }
+  const sign = q[maxIdx] < 0 ? -1 : 1;
+  let packed = maxIdx;
+  let shift = 2;
+  for (let i = 0; i < 4; i++) {
+    if (i === maxIdx) continue;
+    const scaled = Math.max(-1, Math.min(1, q[i] * sign * Math.SQRT2));
+    const q10 = Math.round(scaled * 511) & 0x3ff;
+    packed |= q10 << shift;
+    shift += 10;
+  }
+  return packed >>> 0;
+}
+
 // ---------------- SH Pipeline Descriptor & GLSL3 Shaders ----------------
 
 export function describeShPipeline(degree, count) {
   const restPerCh = (degree + 1) * (degree + 1) - 1;
-  const texelsPerSplat = degree > 0 ? Math.ceil((restPerCh * 3) / 4) : 0;
+  const texelsPerSplat = degree > 0 ? Math.ceil((restPerCh * 3) / 8) : 0;
   const bytesPerSplat = texelsPerSplat * 16;
   const shMiB = (count * bytesPerSplat) / 1048576;
   const labels = {
     0: "SH0 漫反射管线（无高阶纹理与视线求值）",
-    1: "SH1 线性视角管线（3 项线性基函数）",
-    2: "SH2 二阶视角管线（8 项方向基函数）",
-    3: "SH3 三阶视角管线（15 项方向基函数）",
-    4: "SH4 完整球谐管线（24 项高阶反射）",
+    1: "SH1 线性视角管线（3 项线性基函数 · FP16 压缩）",
+    2: "SH2 二阶视角管线（8 项方向基函数 · FP16 压缩）",
+    3: "SH3 三阶视角管线（15 项方向基函数 · FP16 压缩）",
+    4: "SH4 完整球谐管线（24 项高阶反射 · FP16 压缩）",
   };
   return {
     degree, restPerCh, texelsPerSplat, bytesPerSplat, shMiB,
@@ -659,7 +729,7 @@ export function describeShPipeline(degree, count) {
 function buildSplatVertexShader(degree) {
   const hasSh = degree > 0;
   const restPerCh = (degree + 1) * (degree + 1) - 1;
-  const texelsPerSplat = hasSh ? Math.ceil((restPerCh * 3) / 4) : 0;
+  const texelsPerSplat = hasSh ? Math.ceil((restPerCh * 3) / 8) : 0;
 
   let shBlock = "";
   if (hasSh) {
@@ -688,18 +758,31 @@ function buildSplatVertexShader(degree) {
   b[21] = -0.473087357 * z4 + 2.838523991 * yy * zz - 2.838524135 * xx * yy + 0.473087343 * x4;
   b[22] = 1.770130698 * y * z * zz - 5.310392555 * xx * y * z;
   b[23] = 0.625835725 * z4 - 3.755014260 * xx * zz + 0.625835673 * x4;` : "";
+    const comp = ["x", "y", "z", "w"];
+    const totalPairs = Math.ceil((restPerCh * 3) / 2);
+    const texFetchLines = [];
+    for (let t = 0; t < texelsPerSplat; t++) {
+      texFetchLines.push(`  int ti${t} = base + ${t};\n  uvec4 ut${t} = texelFetch(uShData, ivec2(ti${t} % uShWidth, ti${t} / uShWidth), 0);`);
+      for (let p = 0; p < 4 && t * 4 + p < totalPairs; p++) {
+        texFetchLines.push(`  vec2 h${t * 4 + p} = unpackHalf2x16(ut${t}.${comp[p]});`);
+      }
+    }
+    const accumLines = [];
+    for (let k = 0; k < restPerCh; k++) {
+      const fR = k;
+      const fG = restPerCh + k;
+      const fB = restPerCh * 2 + k;
+      accumLines.push(
+        `  acc += vec3(h${fR >> 1}.${(fR & 1) === 0 ? "x" : "y"}, h${fG >> 1}.${(fG & 1) === 0 ? "x" : "y"}, h${fB >> 1}.${(fB & 1) === 0 ? "x" : "y"}) * b[${k}];`
+      );
+    }
     shBlock = `
-uniform highp sampler2D uShData;
+uniform highp usampler2D uShData;
 uniform int uShWidth;
+uniform int uShConvention; // 0 = e3nn (PanSplat), 1 = standard 3DGS (COLMAP)
 uniform vec3 uCamPosWorld;
-float readSh(int base, int idx) {
-  int t = base + (idx >> 2);
-  vec4 v = texelFetch(uShData, ivec2(t % uShWidth, t / uShWidth), 0);
-  int m = idx & 3;
-  return m == 0 ? v.x : (m == 1 ? v.y : (m == 2 ? v.z : v.w));
-}
 vec3 evalSh(int splatIdx, vec3 dirRaw) {
-  vec3 dir = vec3(-dirRaw.y, dirRaw.z, -dirRaw.x);
+  vec3 dir = uShConvention == 1 ? vec3(-dirRaw.y, dirRaw.z, -dirRaw.x) : dirRaw;
   int base = splatIdx * ${texelsPerSplat};
   float x = dir.x, y = dir.y, z = dir.z;
   ${degree >= 2 ? "float xx = x * x, yy = y * y, zz = z * z;" : ""}
@@ -707,13 +790,9 @@ vec3 evalSh(int splatIdx, vec3 dirRaw) {
   b[0] = 0.488602512 * x;
   b[1] = 0.488602512 * y;
   b[2] = 0.488602512 * z;${deg2}${deg3}${deg4}
+${texFetchLines.join("\n")}
   vec3 acc = vec3(0.0);
-  for (int k = 0; k < ${restPerCh}; k++) {
-    float bk = b[k];
-    acc.r += readSh(base, k) * bk;
-    acc.g += readSh(base, ${restPerCh} + k) * bk;
-    acc.b += readSh(base, ${restPerCh * 2} + k) * bk;
-  }
+${accumLines.join("\n")}
   return acc;
 }`;
   }
@@ -721,9 +800,10 @@ vec3 evalSh(int splatIdx, vec3 dirRaw) {
   return `precision highp float;
 in vec2 aCorner;
 in float aIndex;
-uniform highp sampler2D uData;
+uniform highp usampler2D uData;
 uniform int uDataWidth;
 uniform vec4 uW[3];
+uniform mat4 uProj;
 uniform vec2 uRes;
 uniform float uFocal, uNear;
 uniform int uOrtho;
@@ -731,28 +811,98 @@ uniform vec3 uClipMin, uClipMax;
 uniform int uClipActive;
 uniform vec3 uOffset;
 uniform float uOpacity;
+uniform int uAnimMode; // 0=none, 1=wave, 2=gather, 3=stagger
+uniform float uMorph;
+uniform vec3 uModelCenter;
+uniform float uModelSpan;
 out vec2 vLocal;
 flat out vec4 vColor;
+flat out float vPointMix;
 bool finite1(float x) { return !isnan(x) && !isinf(x); }
-void rejectSplat() { gl_Position = vec4(2., 2., 0., 1.); vLocal = vec2(0.); vColor = vec4(0.); }${shBlock}
+void rejectSplat() { gl_Position = vec4(2., 2., 0., 1.); vLocal = vec2(0.); vColor = vec4(0.); vPointMix = 0.; }
+mat3 decodeCov(uint qword, vec3 logScale) {
+  uint largest = qword & 3u;
+  int s0 = int((qword >> 2u) & 0x3ffu); if (s0 >= 512) s0 -= 1024;
+  int s1 = int((qword >> 12u) & 0x3ffu); if (s1 >= 512) s1 -= 1024;
+  int s2 = int((qword >> 22u) & 0x3ffu); if (s2 >= 512) s2 -= 1024;
+  float v0 = float(s0) * (0.70710678118 / 511.0);
+  float v1 = float(s1) * (0.70710678118 / 511.0);
+  float v2 = float(s2) * (0.70710678118 / 511.0);
+  float vw = sqrt(max(0.0, 1.0 - v0 * v0 - v1 * v1 - v2 * v2));
+  float q0 = largest == 0u ? vw : v0;
+  float q1 = largest == 1u ? vw : (largest == 0u ? v0 : v1);
+  float q2 = largest == 2u ? vw : (largest <= 1u ? v1 : v2);
+  float q3 = largest == 3u ? vw : v2;
+  float r00 = 1.0 - 2.0 * (q2 * q2 + q3 * q3), r01 = 2.0 * (q1 * q2 - q0 * q3), r02 = 2.0 * (q1 * q3 + q0 * q2);
+  float r10 = -(2.0 * (q1 * q2 + q0 * q3)), r11 = -(1.0 - 2.0 * (q1 * q1 + q3 * q3)), r12 = -(2.0 * (q2 * q3 - q0 * q1));
+  float r20 = -(2.0 * (q1 * q3 - q0 * q2)), r21 = -(2.0 * (q2 * q3 + q0 * q1)), r22 = -(1.0 - 2.0 * (q1 * q1 + q2 * q2));
+  vec3 sc = exp(2.0 * clamp(logScale, vec3(-20.0), vec3(10.0)));
+  return mat3(
+    r00 * r00 * sc.x + r01 * r01 * sc.y + r02 * r02 * sc.z,
+    r00 * r10 * sc.x + r01 * r11 * sc.y + r02 * r12 * sc.z,
+    r00 * r20 * sc.x + r01 * r21 * sc.y + r02 * r22 * sc.z,
+    r00 * r10 * sc.x + r01 * r11 * sc.y + r02 * r12 * sc.z,
+    r10 * r10 * sc.x + r11 * r11 * sc.y + r12 * r12 * sc.z,
+    r10 * r20 * sc.x + r11 * r21 * sc.y + r12 * r22 * sc.z,
+    r00 * r20 * sc.x + r01 * r21 * sc.y + r02 * r22 * sc.z,
+    r10 * r20 * sc.x + r11 * r21 * sc.y + r12 * r22 * sc.z,
+    r20 * r20 * sc.x + r21 * r21 * sc.y + r22 * r22 * sc.z
+  );
+}${shBlock}
 void main() {
   int idx = int(aIndex + 0.5);
-  int base = idx * 4;
+  int base = idx * 2;
   ivec2 uv = ivec2(base % uDataWidth, base / uDataWidth);
-  vec4 d0 = texelFetch(uData, uv, 0);
-  vec4 d1 = texelFetch(uData, uv + ivec2(1, 0), 0);
-  vec4 d2 = texelFetch(uData, uv + ivec2(2, 0), 0);
-  vec4 d3 = texelFetch(uData, uv + ivec2(3, 0), 0);
-  vec3 aPos = d0.xyz + uOffset;
+  uvec4 t0 = texelFetch(uData, uv, 0);
+  uvec4 t1 = texelFetch(uData, uv + ivec2(1, 0), 0);
+  vec3 aPos = uintBitsToFloat(t0.xyz) + uOffset;
   if (uClipActive == 1 && (any(lessThan(aPos, uClipMin)) || any(greaterThan(aPos, uClipMax)))) {
     rejectSplat(); return;
   }
-  vec3 aCovA = vec3(d0.w, d1.xy);
-  vec3 aCovB = vec3(d1.zw, d2.x);
-  vec4 aColor = vec4(d2.yzw, d3.x);
+  vec2 lsXY = unpackHalf2x16(t1.x);
+  vec2 lsZr = unpackHalf2x16(t1.y);
+  vec2 dcGB = unpackHalf2x16(t1.z);
+  vec2 alSh = unpackHalf2x16(t1.w);
+  vec4 aColor = vec4(lsZr.y, dcGB.x, dcGB.y, alSh.x);
+
+  float animK = 1.0;
+  float animAlpha = 1.0;
+  float pointMix = 0.0;
+  float waveGlow = 0.0;
+  float pointRadius = 2.4;
+  if (uAnimMode > 0 && uMorph < 0.999) {
+    float h = fract(sin(float(idx) * 12.9898 + 78.233) * 43758.5453);
+    if (uAnimMode == 1) {
+      float normH = clamp((aPos.y - (uModelCenter.y + uOffset.y - uModelSpan * 0.45)) / max(1e-4, uModelSpan * 0.9), 0.0, 1.0);
+      float waveHead = uMorph * 1.35 - 0.15;
+      animK = 1.0 - smoothstep(waveHead - 0.16, waveHead + 0.04, normH);
+      waveGlow = exp(-pow((normH - waveHead) / 0.055, 2.0)) * (1.0 - step(0.995, uMorph));
+      pointMix = 1.0 - animK;
+      pointRadius = 0.85;
+    } else if (uAnimMode == 2) {
+      vec3 hDir = normalize(vec3(fract(h * 13.7) - 0.5, fract(h * 29.3) - 0.5, fract(h * 53.1) - 0.5) + vec3(1e-4));
+      animK = smoothstep(h * 0.25, 0.7 + h * 0.3, uMorph);
+      aPos += hDir * (uModelSpan * 0.14 * (1.0 - animK));
+      pointMix = 1.0 - animK;
+      pointRadius = 0.7;
+    } else if (uAnimMode == 3) {
+      float isScaffold = step(h, 0.12);
+      float ks = smoothstep(h * 0.72, h * 0.72 + 0.28, uMorph);
+      animAlpha = max(isScaffold, ks);
+      if (animAlpha < 0.01) { rejectSplat(); return; }
+      animK = smoothstep(0.2, 1.0, ks);
+      pointMix = 1.0 - animK;
+      pointRadius = 0.8;
+    }
+  }
+
   vec4 p = vec4(aPos, 1.0);
   vec3 t = vec3(dot(uW[0], p), dot(uW[1], p), dot(uW[2], p));
-  if (!finite1(t.z) || t.z <= uNear || aColor.a < 1.0 / 255.0) { rejectSplat(); return; }
+  if (!finite1(t.z) || t.z <= uNear || aColor.a * animAlpha < 1.0 / 255.0) { rejectSplat(); return; }
+  vec4 clipCenter = uProj * vec4(t.x, -t.y, -t.z, 1.0);
+  if (clipCenter.w <= 0.0 || abs(clipCenter.z) > clipCenter.w) { rejectSplat(); return; }
+  float ndcZ = clipCenter.z / clipCenter.w;
+
   vec2 center;
   vec3 jx;
   vec3 jy;
@@ -767,15 +917,14 @@ void main() {
     jx = (uFocal / t.z) * (uW[0].xyz - ratio.x * uW[2].xyz);
     jy = (uFocal / t.z) * (uW[1].xyz - ratio.y * uW[2].xyz);
   }
-  mat3 sigma = mat3(
-    aCovA.x, aCovA.y, aCovA.z,
-    aCovA.y, aCovB.x, aCovB.y,
-    aCovA.z, aCovB.y, aCovB.z
-  );
+  mat3 sigma = decodeCov(t0.w, vec3(lsXY.x, lsXY.y, lsZr.x));
   float a = dot(jx, sigma * jx) + 0.3;
   float b = dot(jx, sigma * jy);
   float c = dot(jy, sigma * jy) + 0.3;
   if (!finite1(a) || !finite1(b) || !finite1(c) || a <= 0.0 || c <= 0.0) { rejectSplat(); return; }
+  aColor.a *= animAlpha;
+  if (aColor.a < 1.0 / 255.0) { rejectSplat(); return; }
+
   float s = max(max(a, c), abs(b));
   float an = a / s, bn = b / s, cn = c / s;
   float ln = 0.5 * (an + cn + length(vec2(an - cn, 2.0 * bn)));
@@ -784,6 +933,10 @@ void main() {
   vec2 e = abs(bn) > 1e-6 ? normalize(vec2(bn, ln - an)) : (an >= cn ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
   vec2 axis1 = e * sqrt(l1);
   vec2 axis2 = vec2(-e.y, e.x) * sqrt(l2);
+  if (pointMix > 0.001) {
+    axis1 = mix(axis1, vec2(pointRadius, 0.0), pointMix);
+    axis2 = mix(axis2, vec2(0.0, pointRadius), pointMix);
+  }
   vec2 extent = 3.0 * (abs(axis1) + abs(axis2));
   float maxDim = 0.35 * max(uRes.x, uRes.y);
   float peakExt = max(extent.x, extent.y);
@@ -797,26 +950,30 @@ void main() {
     rejectSplat(); return;
   }
   vLocal = 3.0 * aCorner;
-  ${hasSh ? "if (d3.z > 0.5) { vec3 dirW = normalize(aPos - uCamPosWorld); aColor.rgb = max(vec3(0.0), aColor.rgb + evalSh(idx, vec3(dirW.x, -dirW.y, -dirW.z))); }" : ""}
+  vPointMix = pointMix;
+  ${hasSh ? "if (alSh.y > 0.5) { vec3 dirW = normalize(aPos - uCamPosWorld); aColor.rgb += evalSh(idx, vec3(dirW.x, -dirW.y, -dirW.z)) * animK; }" : ""}
+  aColor.rgb = max(vec3(0.0), aColor.rgb) + vec3(0.12, 0.72, 0.72) * waveGlow;
   vColor = vec4(clamp(aColor.rgb, 0.0, 1.0), aColor.a * uOpacity);
   vec2 pixel = center + axis1 * vLocal.x + axis2 * vLocal.y;
-  gl_Position = vec4(2.0 * pixel.x / uRes.x - 1.0, 1.0 - 2.0 * pixel.y / uRes.y, 0.0, 1.0);
+  gl_Position = vec4(2.0 * pixel.x / uRes.x - 1.0, 1.0 - 2.0 * pixel.y / uRes.y, ndcZ, 1.0);
 }`;
 }
 
 const SPLAT_FS = `precision highp float;
 in vec2 vLocal;
 flat in vec4 vColor;
+flat in float vPointMix;
 out vec4 outColor;
 void main() {
   float r2 = dot(vLocal, vLocal);
   if (r2 > 9.0) discard;
-  float alpha = min(0.99, vColor.a * exp(-0.5 * r2));
+  float decay = mix(-0.5 * r2, -1.35 * r2, vPointMix);
+  float alpha = min(0.99, vColor.a * exp(decay));
   if (alpha < 1.0 / 255.0) discard;
   outColor = vec4(vColor.rgb * alpha, alpha);
 }`;
 
-// ---------------- Web Worker + Main-Thread Radix Sorter ----------------
+// ---------------- Web Worker + Main-Thread Radix Sorter (16-bit fast + 32-bit exact) ----------------
 
 const SORT_WORKER_CODE = `
 let xyz = null;
@@ -836,19 +993,22 @@ self.onmessage = e => {
     return;
   }
   if (msg.type === 'sort' && xyz) {
-    const { w8, w9, w10, w11, near, stride, gen } = msg;
+    const { w8, w9, w10, w11, near, bits, gen } = msg;
+    const use16 = bits === 16;
     const n = xyz.length / 3;
     let count = 0;
-    for (let i = 0; i < n; i += stride) {
+    for (let i = 0; i < n; i++) {
       const b = i * 3;
       const z = w8 * xyz[b] + w9 * xyz[b + 1] + w10 * xyz[b + 2] + w11;
       if (!Number.isFinite(z) || z <= near) continue;
       f32[0] = z;
-      keys[i] = (~u32[0]) >>> 0;
+      const k = (~u32[0]) >>> 0;
+      keys[i] = use16 ? (k >>> 16) : k;
       order[count++] = i;
     }
     let src = order, dst = scratch;
-    for (let shift = 0; shift < 32; shift += 8) {
+    const maxShift = use16 ? 16 : 32;
+    for (let shift = 0; shift < maxShift; shift += 8) {
       bins.fill(0);
       for (let i = 0; i < count; i++) bins[(keys[src[i]] >>> shift) & 255]++;
       let sum = 0;
@@ -861,12 +1021,12 @@ self.onmessage = e => {
     }
     const out = new Float32Array(count);
     for (let i = 0; i < count; i++) out[i] = src[i];
-    self.postMessage({ gen, out }, [out.buffer]);
+    self.postMessage({ gen, bits: use16 ? 16 : 32, out }, [out.buffer]);
   }
 };
 `;
 
-function syncSortXyz(xyz, n, w8, w9, w10, w11, near, stride, buf) {
+function syncSortXyz(xyz, n, w8, w9, w10, w11, near, bits, buf) {
   if (!buf.order || buf.order.length < n) {
     buf.order = new Uint32Array(n);
     buf.scratch = new Uint32Array(n);
@@ -876,18 +1036,21 @@ function syncSortXyz(xyz, n, w8, w9, w10, w11, near, stride, buf) {
     buf.f32 = new Float32Array(buf.fbuf);
     buf.u32 = new Uint32Array(buf.fbuf);
   }
+  const use16 = bits === 16;
   const { order, scratch, keys, bins, f32, u32 } = buf;
   let count = 0;
-  for (let i = 0; i < n; i += stride) {
+  for (let i = 0; i < n; i++) {
     const b = i * 3;
     const z = w8 * xyz[b] + w9 * xyz[b + 1] + w10 * xyz[b + 2] + w11;
     if (!Number.isFinite(z) || z <= near) continue;
     f32[0] = z;
-    keys[i] = (~u32[0]) >>> 0;
+    const k = (~u32[0]) >>> 0;
+    keys[i] = use16 ? (k >>> 16) : k;
     order[count++] = i;
   }
   let src = order, dst = scratch;
-  for (let shift = 0; shift < 32; shift += 8) {
+  const maxShift = use16 ? 16 : 32;
+  for (let shift = 0; shift < maxShift; shift += 8) {
     bins.fill(0);
     for (let i = 0; i < count; i++) bins[(keys[src[i]] >>> shift) & 255]++;
     let sum = 0;
@@ -911,9 +1074,21 @@ export class GlobalSplatCompositor {
     this.renderer = renderer;
     this.onNeedRender = onNeedRender;
     this.entries = []; // { part, parsed, object }
+    this.shConvention = 1; // 0 = e3nn (PanSplat), 1 = standard 3DGS (COLMAP)
     this.clipActive = false;
     this.clipMin = new THREE.Vector3(-1e6, -1e6, -1e6);
     this.clipMax = new THREE.Vector3(1e6, 1e6, 1e6);
+
+    // Entrance animation state: "gather" (default), "wave", "stagger", "none"
+    this.animMode = "gather";
+    this.animDurationMs = 2700;
+    this.animPhase = "idle"; // "idle" | "pending" | "warmup" | "active"
+    this.animWarmup = 0;
+    this.animProgress = 1.0;
+    this.animLastMs = 0;
+    this.animMorph = 1.0;
+    this.modelCenter = new THREE.Vector3();
+    this.modelSpan = 2.0;
 
     this.mesh = null;
     this.geom = null;
@@ -927,11 +1102,11 @@ export class GlobalSplatCompositor {
     this.structureDirty = false;
     this.sortBuf = {};
     this.lastW2c = new Float32Array(12);
-    this.lastStride = 1;
+    this.lastSortBits = 32;
+    this.lastSortAt = 0;
     this.hasSorted = false;
     this.singleEntry = null;
     this.singleBasePosition = new THREE.Vector3();
-    this.lastSortAt = 0;
     this.drawSize = new THREE.Vector2();
     this.workerGen = 0;
     this.workerBusy = false;
@@ -952,6 +1127,7 @@ export class GlobalSplatCompositor {
             this.indexAttr.array.set(out);
             this.geom.instanceCount = out.length;
             this.indexAttr.needsUpdate = true;
+            this.lastSortBits = e.data.bits || 32;
             this.onNeedRender();
           }
         }
@@ -959,13 +1135,59 @@ export class GlobalSplatCompositor {
           const next = this.pendingSort;
           this.pendingSort = null;
           this.workerBusy = true;
-          this.lastStride = next.stride;
+          this.lastSortAt = performance.now();
           this.worker.postMessage({ type: "sort", ...next });
         }
       };
     } catch {
       this.worker = null;
     }
+  }
+
+  _animModeInt() {
+    if (this.animMode === "wave") return 1;
+    if (this.animMode === "gather") return 2;
+    if (this.animMode === "stagger") return 3;
+    return 0;
+  }
+
+  setAnimMode(mode) {
+    this.animMode = ["wave", "gather", "stagger", "none"].includes(mode) ? mode : "gather";
+    if (this.animMode === "none") {
+      this.finishAnimation();
+    } else if (this.entries.length > 0) {
+      this.startAnimation();
+    }
+  }
+
+  startAnimation() {
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (this.animMode === "none" || reduced) {
+      this.animPhase = "idle";
+      this.animWarmup = 0;
+      this.animProgress = 1.0;
+      this.animMorph = 1.0;
+    } else {
+      // Wait for GPU texture upload, shader compile, and initial presentation frames before ticking
+      this.animPhase = "pending";
+      this.animWarmup = 3;
+      this.animProgress = 0.0;
+      this.animLastMs = 0;
+      this.animMorph = 0.0;
+    }
+    this.onNeedRender();
+  }
+
+  finishAnimation() {
+    this.animPhase = "idle";
+    this.animWarmup = 0;
+    this.animProgress = 1.0;
+    this.animMorph = 1.0;
+    this.onNeedRender();
+  }
+
+  isAnimating() {
+    return this.animPhase !== "idle" && this.animMorph < 1.0 && this.totalCount > 0;
   }
 
   createProxyGroup(parsed) {
@@ -1050,7 +1272,7 @@ export class GlobalSplatCompositor {
     this.stats.rebuilds += 1;
     this.workerGen += 1;
     this.pendingSort = null;
-    this.lastStride = 0;
+    this.lastSortBits = 0;
     const visibleEntries = this.entries.filter(e => e.part.object.visible);
     if (!visibleEntries.length) {
       if (this.mesh) this.mesh.visible = false;
@@ -1059,8 +1281,6 @@ export class GlobalSplatCompositor {
       finishRebuild();
       return;
     }
-    // A single visible 3DGS part can be moved/exploded and faded through uniforms,
-    // avoiding a full texture rebuild on every pointer event.
     const singleEntry = visibleEntries.length === 1 ? visibleEntries[0] : null;
 
     let total = 0;
@@ -1071,95 +1291,93 @@ export class GlobalSplatCompositor {
     }
 
     const maxTex = Math.min(8192, this.renderer.capabilities.maxTextureSize || 2048);
-    const texW = Math.max(4, Math.floor(Math.min(maxTex, total * 4) / 4) * 4);
-    const texH = Math.ceil((total * 4) / texW);
-    const texels = new Float32Array(texW * texH * 4);
+    const texW = Math.max(2, Math.floor(Math.min(maxTex, total * 2) / 2) * 2);
+    const texH = Math.ceil((total * 2) / texW);
+    const texels = new Uint32Array(texW * texH * 4);
     const xyz = new Float32Array(total * 3);
 
     const restPerCh = (maxDeg + 1) * (maxDeg + 1) - 1;
-    const texelsPerSplat = maxDeg > 0 ? Math.ceil((restPerCh * 3) / 4) : 0;
+    const texelsPerSplat = maxDeg > 0 ? Math.ceil((restPerCh * 3) / 8) : 0;
     const shW = maxDeg > 0 ? maxTex : 1;
     const shH = maxDeg > 0 ? Math.ceil((total * texelsPerSplat) / shW) : 1;
-    const shBuf = maxDeg > 0 ? new Float32Array(shW * shH * 4) : new Float32Array(4);
+    const shBuf = maxDeg > 0 ? new Uint32Array(shW * shH * 4) : new Uint32Array(4);
+    const tmpSh = maxDeg > 0 ? new Float32Array(texelsPerSplat * 8) : null;
 
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     let cursor = 0;
-    const tmpPos = new THREE.Vector3();
     for (const entry of visibleEntries) {
-      const { part, parsed, selected } = entry;
+      const { part, parsed } = entry;
       const { data, shRest, count, shDegree: partMaxDeg } = parsed;
       const partDeg = part.shDegree || 0;
       const partMaxRest = (partMaxDeg + 1) * (partMaxDeg + 1) - 1;
       const partActiveRest = (partDeg + 1) * (partDeg + 1) - 1;
-      // Compute part world transform (OpenCV mesh inside Three.js wrapper rotated pi around X)
       part.object.updateWorldMatrix(true, true);
       const offset = part.object.position;
       const opScale = part.opacity;
-      const selVal = selected ? 1.0 : 0.0;
       const hasShFlag = partDeg > 0 && shRest ? 1.0 : 0.0;
 
       for (let i = 0; i < count; i++) {
         const b = i * 14;
         const gIdx = cursor + i;
-        const d = gIdx * 16;
-        // Convert part-local OpenCV coords (after wrapper.children[0].rotation.x = Math.PI) to Three.js world space:
-        // Three world: X = px + off.x, Y = -py + off.y, Z = -pz + off.z
+        const d = gIdx * 8;
         const wx = data[b] + offset.x;
         const wy = -data[b + 1] + offset.y;
         const wz = -data[b + 2] + offset.z;
         xyz[gIdx * 3] = wx;
         xyz[gIdx * 3 + 1] = wy;
         xyz[gIdx * 3 + 2] = wz;
+        if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+        if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+        if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
 
-        let qw = data[b + 10], qx = data[b + 11], qy = data[b + 12], qz = data[b + 13];
-        const qn = Math.hypot(qw, qx, qy, qz) || 1;
-        qw /= qn; qx /= qn; qy /= qn; qz /= qn;
-        // Local covariance in OpenCV space; flip Y and Z axes (diag(1, -1, -1)) to align into Three.js world space
-        const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qw * qz), r02 = 2 * (qx * qz + qw * qy);
-        const r10 = -(2 * (qx * qy + qw * qz)), r11 = -(1 - 2 * (qx * qx + qz * qz)), r12 = -(2 * (qy * qz - qw * qx));
-        const r20 = -(2 * (qx * qz - qw * qy)), r21 = -(2 * (qy * qz + qw * qx)), r22 = -(1 - 2 * (qx * qx + qy * qy));
-        const sx = Math.exp(2 * data[b + 7]), sy = Math.exp(2 * data[b + 8]), sz = Math.exp(2 * data[b + 9]);
-
-        texels[d] = wx; texels[d + 1] = wy; texels[d + 2] = wz;
-        texels[d + 3] = r00 * r00 * sx + r01 * r01 * sy + r02 * r02 * sz;
-        texels[d + 4] = r00 * r10 * sx + r01 * r11 * sy + r02 * r12 * sz;
-        texels[d + 5] = r00 * r20 * sx + r01 * r21 * sy + r02 * r22 * sz;
-        texels[d + 6] = r10 * r10 * sx + r11 * r11 * sy + r12 * r12 * sz;
-        texels[d + 7] = r10 * r20 * sx + r11 * r21 * sy + r12 * r22 * sz;
-        texels[d + 8] = r20 * r20 * sx + r21 * r21 * sy + r22 * r22 * sz;
-        texels[d + 9] = Math.max(0, 0.5 + SH_C0 * data[b + 3]);
-        texels[d + 10] = Math.max(0, 0.5 + SH_C0 * data[b + 4]);
-        texels[d + 11] = Math.max(0, 0.5 + SH_C0 * data[b + 5]);
-        texels[d + 12] = (1 / (1 + Math.exp(-data[b + 6]))) * (singleEntry ? 1 : opScale);
-        texels[d + 13] = selVal;
-        texels[d + 14] = hasShFlag;
+        texels[d] = floatToBits(wx);
+        texels[d + 1] = floatToBits(wy);
+        texels[d + 2] = floatToBits(wz);
+        texels[d + 3] = packQuat32(data[b + 10], data[b + 11], data[b + 12], data[b + 13]);
+        texels[d + 4] = packHalf2(data[b + 7], data[b + 8]);
+        texels[d + 5] = packHalf2(data[b + 9], 0.5 + SH_C0 * data[b + 3]);
+        texels[d + 6] = packHalf2(0.5 + SH_C0 * data[b + 4], 0.5 + SH_C0 * data[b + 5]);
+        texels[d + 7] = packHalf2((1 / (1 + Math.exp(-data[b + 6]))) * (singleEntry ? 1 : opScale), hasShFlag);
 
         if (hasShFlag > 0.5) {
+          tmpSh.fill(0);
           const srcBase = i * partMaxRest * 3;
-          const dstBase = gIdx * texelsPerSplat * 4;
           for (let ch = 0; ch < 3; ch++) {
             const chSrc = srcBase + ch * partMaxRest;
-            const chDst = dstBase + ch * restPerCh;
+            const chDst = ch * restPerCh;
             for (let k = 0; k < partActiveRest; k++) {
-              shBuf[chDst + k] = shRest[chSrc + k];
+              tmpSh[chDst + k] = shRest[chSrc + k];
             }
+          }
+          const dstU32 = gIdx * texelsPerSplat * 4;
+          for (let p = 0; p < texelsPerSplat * 4; p++) {
+            shBuf[dstU32 + p] = packHalf2(tmpSh[p * 2], tmpSh[p * 2 + 1]);
           }
         }
       }
       cursor += count;
     }
 
+    if (Number.isFinite(minX)) {
+      this.modelCenter.set((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+      this.modelSpan = Math.max(0.1, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+    }
+
     this.singleEntry = singleEntry;
     if (singleEntry) this.singleBasePosition.copy(singleEntry.part.object.position);
 
     if (this.dataTex) this.dataTex.dispose();
-    this.dataTex = new THREE.DataTexture(texels, texW, texH, THREE.RGBAFormat, THREE.FloatType);
+    this.dataTex = new THREE.DataTexture(texels, texW, texH, THREE.RGBAIntegerFormat, THREE.UnsignedIntType);
+    this.dataTex.internalFormat = "RGBA32UI";
     this.dataTex.minFilter = THREE.NearestFilter;
     this.dataTex.magFilter = THREE.NearestFilter;
     this.dataTex.generateMipmaps = false;
     this.dataTex.needsUpdate = true;
 
     if (this.shTex) this.shTex.dispose();
-    this.shTex = new THREE.DataTexture(shBuf, shW, shH, THREE.RGBAFormat, THREE.FloatType);
+    this.shTex = new THREE.DataTexture(shBuf, shW, shH, THREE.RGBAIntegerFormat, THREE.UnsignedIntType);
+    this.shTex.internalFormat = "RGBA32UI";
     this.shTex.minFilter = THREE.NearestFilter;
     this.shTex.magFilter = THREE.NearestFilter;
     this.shTex.generateMipmaps = false;
@@ -1184,6 +1402,7 @@ export class GlobalSplatCompositor {
         uData: { value: this.dataTex },
         uDataWidth: { value: texW },
         uW: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] },
+        uProj: { value: new THREE.Matrix4() },
         uRes: { value: new THREE.Vector2(800, 600) },
         uFocal: { value: 600 },
         uNear: { value: 0.01 },
@@ -1193,10 +1412,15 @@ export class GlobalSplatCompositor {
         uClipMax: { value: this.clipMax.clone() },
         uOffset: { value: new THREE.Vector3() },
         uOpacity: { value: 1 },
+        uAnimMode: { value: this._animModeInt() },
+        uMorph: { value: this.animMorph },
+        uModelCenter: { value: this.modelCenter.clone() },
+        uModelSpan: { value: this.modelSpan },
       };
       if (maxDeg > 0) {
         uniforms.uShData = { value: this.shTex };
         uniforms.uShWidth = { value: shW };
+        uniforms.uShConvention = { value: this.shConvention };
         uniforms.uCamPosWorld = { value: new THREE.Vector3() };
       }
       this.mat = new THREE.RawShaderMaterial({
@@ -1218,9 +1442,12 @@ export class GlobalSplatCompositor {
     } else {
       this.mat.uniforms.uData.value = this.dataTex;
       this.mat.uniforms.uDataWidth.value = texW;
+      this.mat.uniforms.uModelCenter.value.copy(this.modelCenter);
+      this.mat.uniforms.uModelSpan.value = this.modelSpan;
       if (this.mat.uniforms.uShData) {
         this.mat.uniforms.uShData.value = this.shTex;
         this.mat.uniforms.uShWidth.value = shW;
+        if (this.mat.uniforms.uShConvention) this.mat.uniforms.uShConvention.value = this.shConvention;
       }
     }
 
@@ -1242,9 +1469,32 @@ export class GlobalSplatCompositor {
     finishRebuild();
   }
 
-  prepareFrame(cam, isInteracting = false, lastDrawMs = 0) {
+  prepareFrame(cam, isInteracting = false) {
     if (this.structureDirty) this._rebuildGpuBuffer();
     if (!this.mesh || !this.mesh.visible || this.totalCount === 0) return;
+
+    if (this.animPhase === "pending") {
+      this.animMorph = 0.0;
+      this.animProgress = 0.0;
+      this.animPhase = "warmup";
+    } else if (this.animPhase === "warmup") {
+      this.animMorph = 0.0;
+      this.animProgress = 0.0;
+      if (--this.animWarmup <= 0) {
+        this.animLastMs = performance.now();
+        this.animPhase = "active";
+      }
+    } else if (this.animPhase === "active" && this.animMorph < 1.0) {
+      const nowAnim = performance.now();
+      const dt = Math.min(90, Math.max(0, nowAnim - (this.animLastMs || nowAnim)));
+      this.animLastMs = nowAnim;
+      this.animProgress = Math.min(1.0, this.animProgress + dt / this.animDurationMs);
+      this.animMorph = 1.0 - Math.pow(1.0 - this.animProgress, 3);
+      if (this.animProgress >= 1.0) {
+        this.animMorph = 1.0;
+        this.animPhase = "idle";
+      }
+    }
 
     cam.updateMatrixWorld();
     const e = cam.matrixWorldInverse.elements;
@@ -1260,47 +1510,42 @@ export class GlobalSplatCompositor {
       }
     }
 
-    // Always render every splat. Dropping splats by stride during interaction made the
-    // visible subset (and therefore the average color) pop between frames, which read as
-    // flickering. The async radix sorter already keeps interaction responsive without
-    // discarding geometry.
-    const stride = 1;
+    // Never drop splats during interaction: use fast 2-pass 16-bit distance sort + 16ms throttle
+    // for >100k splat scenes while orbiting, then run a full 32-bit exact sort once settled.
+    const desiredBits = (isInteracting && this.totalCount > 100000) ? 16 : 32;
+    const needSettleExact = !isInteracting && this.lastSortBits !== 32;
+    const now = performance.now();
+    const throttled = isInteracting && this.hasSorted && (now - this.lastSortAt < 45);
 
-    if (changed || stride !== this.lastStride) {
+    if ((changed || needSettleExact) && !throttled) {
+      this.lastW2c.set(w2c);
       const nearClip = Math.max(1e-4, cam.near);
-      const asyncSort = this.hasSorted && this.worker && this.totalCount > 35000;
-      // While orbiting, cap async re-sorts at ~11 Hz; the previous order stays valid
-      // enough between frames and the final sort runs immediately after interaction.
-      const now = performance.now();
-      if (!asyncSort || !isInteracting || now - this.lastSortAt >= 90) {
-        this.lastW2c.set(w2c);
-        if (!asyncSort) {
-          this.hasSorted = true;
-          this.lastStride = stride;
-          this.stats.syncSorts += 1;
-          const sortStart = performance.now();
-          const visibleCount = syncSortXyz(
-            this.worldXyz, this.totalCount,
-            w2c[8], w2c[9], w2c[10], w2c[11], nearClip, stride, this.sortBuf,
-          );
-          this.stats.syncSortMsTotal += performance.now() - sortStart;
-          this.indexAttr.array.set(this.sortBuf.floats.subarray(0, visibleCount));
-          this.geom.instanceCount = visibleCount;
-          this.indexAttr.needsUpdate = true;
+      if (!this.hasSorted || !this.worker || this.totalCount <= 35000) {
+        this.hasSorted = true;
+        this.lastSortBits = 32;
+        this.lastSortAt = now;
+        this.stats.syncSorts += 1;
+        const sortStart = performance.now();
+        const visibleCount = syncSortXyz(
+          this.worldXyz, this.totalCount,
+          w2c[8], w2c[9], w2c[10], w2c[11], nearClip, 32, this.sortBuf,
+        );
+        this.stats.syncSortMsTotal += performance.now() - sortStart;
+        this.indexAttr.array.set(this.sortBuf.floats.subarray(0, visibleCount));
+        this.geom.instanceCount = visibleCount;
+        this.indexAttr.needsUpdate = true;
+      } else {
+        const job = {
+          w8: w2c[8], w9: w2c[9], w10: w2c[10], w11: w2c[11],
+          near: nearClip, bits: desiredBits, gen: this.workerGen,
+        };
+        if (this.workerBusy) {
+          this.pendingSort = job;
         } else {
-          const job = {
-            w8: w2c[8], w9: w2c[9], w10: w2c[10], w11: w2c[11],
-            near: nearClip, stride, gen: this.workerGen,
-          };
-          if (this.workerBusy) {
-            this.pendingSort = job;
-          } else {
-            this.workerBusy = true;
-            this.lastStride = stride;
-            this.lastSortAt = now;
-            this.stats.sorts += 1;
-            this.worker.postMessage({ type: "sort", ...job });
-          }
+          this.workerBusy = true;
+          this.lastSortAt = now;
+          this.stats.sorts += 1;
+          this.worker.postMessage({ type: "sort", ...job });
         }
       }
     }
@@ -1308,6 +1553,7 @@ export class GlobalSplatCompositor {
     const drawSize = this.drawSize;
     this.renderer.getDrawingBufferSize(drawSize);
     this.mat.uniforms.uRes.value.copy(drawSize);
+    this.mat.uniforms.uProj.value.copy(cam.projectionMatrix);
     this.mat.uniforms.uOrtho.value = cam.isOrthographicCamera ? 1 : 0;
     this.mat.uniforms.uFocal.value = cam.isOrthographicCamera
       ? drawSize.y / Math.max(1e-4, (cam.top - cam.bottom) / cam.zoom)
@@ -1331,8 +1577,13 @@ export class GlobalSplatCompositor {
       this.mat.uniforms.uOffset.value.set(0, 0, 0);
       this.mat.uniforms.uOpacity.value = 1;
     }
+    this.mat.uniforms.uAnimMode.value = this._animModeInt();
+    this.mat.uniforms.uMorph.value = this.animMorph;
+    this.mat.uniforms.uModelCenter.value.copy(this.modelCenter);
+    this.mat.uniforms.uModelSpan.value = this.modelSpan;
     if (this.mat.uniforms.uCamPosWorld) {
       this.mat.uniforms.uCamPosWorld.value.copy(cam.position);
+      this.mat.uniforms.uShConvention.value = this.shConvention;
     }
   }
 }

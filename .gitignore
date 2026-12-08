@@ -39,3 +39,6 @@ src-tauri/target/
 # ===== 本地构建产物 =====
 Universal-3D-Viewer-windows-x64-*.exe
 Universal-Model-Viewer-windows-x64-*.exe
+
+# ===== 大体积样张资源（已独立发布到 GitHub Release，不随仓库跟踪） =====
+asset/
