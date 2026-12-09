@@ -1081,7 +1081,7 @@ export class GlobalSplatCompositor {
 
     // Entrance animation state: "gather" (default), "wave", "stagger", "none"
     this.animMode = "gather";
-    this.animDurationMs = 2700;
+    this.animDurationMs = 8100;
     this.animPhase = "idle"; // "idle" | "pending" | "warmup" | "active"
     this.animWarmup = 0;
     this.animProgress = 1.0;
