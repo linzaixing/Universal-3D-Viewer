@@ -876,13 +876,15 @@ void main() {
       float normH = clamp((aPos.y - (uModelCenter.y + uOffset.y - uModelSpan * 0.45)) / max(1e-4, uModelSpan * 0.9), 0.0, 1.0);
       float waveHead = uMorph * 1.35 - 0.15;
       animK = 1.0 - smoothstep(waveHead - 0.16, waveHead + 0.04, normH);
-      waveGlow = exp(-pow((normH - waveHead) / 0.055, 2.0)) * (1.0 - step(0.995, uMorph));
+      float wd = (normH - waveHead) / 0.055;
+      waveGlow = exp(-wd * wd) * (1.0 - step(0.995, uMorph));
       pointMix = 1.0 - animK;
       pointRadius = 0.85;
     } else if (uAnimMode == 2) {
       vec3 hDir = normalize(vec3(fract(h * 13.7) - 0.5, fract(h * 29.3) - 0.5, fract(h * 53.1) - 0.5) + vec3(1e-4));
       animK = smoothstep(h * 0.42, 0.56 + h * 0.44, uMorph);
-      float moveEase = 1.0 - pow(1.0 - animK, 2.5);
+      float rem = max(0.0, 1.0 - animK);
+      float moveEase = 1.0 - rem * rem * sqrt(rem);
       aPos += hDir * (uModelSpan * 0.18 * (1.0 - moveEase));
       pointMix = 1.0 - animK;
       pointRadius = 0.75;

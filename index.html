@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
   <title>U3View · 通用 3D 查看器</title>
   <meta name="description" content="U3View (Universal 3D Viewer) is a free, offline, single-file 3D viewer for 3D Gaussian Splatting (.ply/.splat/.spz/.ksplat/.sog), STEP/IGES/BREP CAD, OBJ/GLB/glTF/FBX/STL meshes, point clouds and URDF robots. Drag, inspect, measure and export without uploading files.">
   <meta name="keywords" content="U3View, Universal 3D Viewer, 3D viewer, 3D Gaussian Splatting, 3DGS, splat viewer, PLY, SPLAT, SPZ, KSPLAT, SOG, STEP viewer, IGES, BREP, CAD viewer, STL, OBJ, GLB, glTF, FBX, point cloud, PCD, LAS, URDF viewer, offline, WebGL, Three.js">
@@ -1034,7 +1035,7 @@
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"><i data-lucide="box"></i></span>
         <span class="brand-text">
-          <strong>U3View <span class="brand-version">v1.5.5</span></strong>
+          <strong>U3View <span class="brand-version">v1.5.6</span></strong>
           <small>通用 3D 查看器 · CAD · 3DGS · URDF · 本地离线</small>
         </span>
       </div>
@@ -1205,7 +1206,7 @@
     </main>
     <footer class="footer">
       <span class="status-wrap"><span id="status-dot" class="status-dot" aria-hidden="true"></span><span id="status-line">未加载模型</span></span>
-      <span>v1.5.5 · 本地工具 · 不上传文件</span>
+      <span>v1.5.6 · 本地工具 · 不上传文件</span>
     </footer>
     <div id="toast" class="toast" hidden></div>
   </div>
@@ -37295,13 +37296,15 @@ void main() {
       float normH = clamp((aPos.y - (uModelCenter.y + uOffset.y - uModelSpan * 0.45)) / max(1e-4, uModelSpan * 0.9), 0.0, 1.0);
       float waveHead = uMorph * 1.35 - 0.15;
       animK = 1.0 - smoothstep(waveHead - 0.16, waveHead + 0.04, normH);
-      waveGlow = exp(-pow((normH - waveHead) / 0.055, 2.0)) * (1.0 - step(0.995, uMorph));
+      float wd = (normH - waveHead) / 0.055;
+      waveGlow = exp(-wd * wd) * (1.0 - step(0.995, uMorph));
       pointMix = 1.0 - animK;
       pointRadius = 0.85;
     } else if (uAnimMode == 2) {
       vec3 hDir = normalize(vec3(fract(h * 13.7) - 0.5, fract(h * 29.3) - 0.5, fract(h * 53.1) - 0.5) + vec3(1e-4));
       animK = smoothstep(h * 0.42, 0.56 + h * 0.44, uMorph);
-      float moveEase = 1.0 - pow(1.0 - animK, 2.5);
+      float rem = max(0.0, 1.0 - animK);
+      float moveEase = 1.0 - rem * rem * sqrt(rem);
       aPos += hDir * (uModelSpan * 0.18 * (1.0 - moveEase));
       pointMix = 1.0 - animK;
       pointRadius = 0.75;
@@ -40342,6 +40345,7 @@ self.onmessage = e => {
   var renderDirty = true;
   var isInteracting = false;
   var suppressInteracting = false;
+  var suppressRenderLoop = false;
   var settleTimer = 0;
   var lastDrawMs = 0;
   function markDirty() {
@@ -42032,18 +42036,29 @@ self.onmessage = e => {
     applyDisplayMode();
     return added;
   }
-  function finalizeModelLoad() {
+  async function finalizeModelLoad(generation = loadGeneration) {
     frameView();
     selectPart(parts[parts.length - 1]?.id ?? null);
     if (parts.some((p) => p.isSplat)) {
-      splatCompositor.startAnimation();
-      if (renderer.getPixelRatio() !== BASE_PIXEL_RATIO) {
-        renderer.setPixelRatio(BASE_PIXEL_RATIO);
+      suppressRenderLoop = true;
+      try {
+        if (renderer.getPixelRatio() !== BASE_PIXEL_RATIO) {
+          renderer.setPixelRatio(BASE_PIXEL_RATIO);
+        }
+        splatCompositor.startAnimation();
+        splatCompositor.prepareFrame(activeCam, false);
+        if (typeof renderer.compileAsync === "function") {
+          await renderer.compileAsync(scene, activeCam);
+        }
+        if (generation !== loadGeneration) return;
+        splatCompositor.prepareFrame(activeCam, false);
+        renderer.render(scene, activeCam);
+        drawAxisGizmo();
+      } finally {
+        suppressRenderLoop = false;
       }
-      splatCompositor.prepareFrame(activeCam, false);
-      renderer.render(scene, activeCam);
-      drawAxisGizmo();
     }
+    if (generation !== loadGeneration) return;
     document.body.dataset.viewerReady = "true";
     loadState.hidden = true;
   }
@@ -42117,7 +42132,8 @@ self.onmessage = e => {
         await addSource(file.name, targetBuffers[i], resolveCompanion, imageCompanions, generation);
       }
       if (generation !== loadGeneration) return;
-      finalizeModelLoad();
+      await finalizeModelLoad(generation);
+      if (generation !== loadGeneration) return;
       if (missing.length) {
         toast(`\u8D34\u56FE/\u6750\u8D28\u53EF\u80FD\u7F3A\u5931\uFF1A${missing[0]}${missing.length > 1 ? ` \u7B49 ${missing.length} \u9879` : ""}\uFF1B\u53EF\u6539\u7528\u201C\u6253\u5F00\u6587\u4EF6\u5939\u201D\u6574\u5305\u8F7D\u5165`);
       }
@@ -42180,7 +42196,7 @@ self.onmessage = e => {
         const name = (lastSep >= 0 ? trimmed.slice(lastSep + 1) : trimmed) || trimmed;
         await addSource(name, mainBuf, resolveCompanion, [], generation2);
         if (generation2 !== loadGeneration) return;
-        finalizeModelLoad();
+        await finalizeModelLoad(generation2);
       } catch (error2) {
         if (generation2 !== loadGeneration) return;
         console.error(error2);
@@ -42227,7 +42243,7 @@ self.onmessage = e => {
       const name = path.split("/").pop() || path;
       await addSource(name, await response.arrayBuffer(), resolveCompanion, [], generation);
       if (generation !== loadGeneration) return;
-      finalizeModelLoad();
+      await finalizeModelLoad(generation);
     } catch (error2) {
       if (generation !== loadGeneration) return;
       console.error(error2);
@@ -42663,6 +42679,7 @@ self.onmessage = e => {
   new ResizeObserver(resize).observe(viewport);
   resize();
   renderer.setAnimationLoop(() => {
+    if (suppressRenderLoop) return;
     const targetRatio = isInteracting ? INTERACTION_PIXEL_RATIO : BASE_PIXEL_RATIO;
     if (renderer.getPixelRatio() !== targetRatio) {
       renderer.setPixelRatio(targetRatio);
@@ -42822,6 +42839,9 @@ self.onmessage = e => {
       }
     }).catch(() => {
     });
+  } else if (location.protocol !== "file:") {
+    const qPath = new URLSearchParams(location.search).get("path");
+    if (qPath) loadPath(qPath, true);
   }
 })();
 /**

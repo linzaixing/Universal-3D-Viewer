@@ -98,6 +98,7 @@ controls.screenSpacePanning = true;
 let renderDirty = true;
 let isInteracting = false;
 let suppressInteracting = false;
+let suppressRenderLoop = false;
 let settleTimer = 0;
 let lastDrawMs = 0;
 function markDirty() { renderDirty = true; }
@@ -1925,18 +1926,29 @@ async function addSource(name, buffer, resolveCompanion = null, imageCompanions 
   return added;
 }
 
-function finalizeModelLoad() {
+async function finalizeModelLoad(generation = loadGeneration) {
   frameView();
   selectPart(parts[parts.length - 1]?.id ?? null);
   if (parts.some(p => p.isSplat)) {
-    splatCompositor.startAnimation();
-    if (renderer.getPixelRatio() !== BASE_PIXEL_RATIO) {
-      renderer.setPixelRatio(BASE_PIXEL_RATIO);
+    suppressRenderLoop = true;
+    try {
+      if (renderer.getPixelRatio() !== BASE_PIXEL_RATIO) {
+        renderer.setPixelRatio(BASE_PIXEL_RATIO);
+      }
+      splatCompositor.startAnimation();
+      splatCompositor.prepareFrame(activeCam, false);
+      if (typeof renderer.compileAsync === "function") {
+        await renderer.compileAsync(scene, activeCam);
+      }
+      if (generation !== loadGeneration) return;
+      splatCompositor.prepareFrame(activeCam, false);
+      renderer.render(scene, activeCam);
+      drawAxisGizmo();
+    } finally {
+      suppressRenderLoop = false;
     }
-    splatCompositor.prepareFrame(activeCam, false);
-    renderer.render(scene, activeCam);
-    drawAxisGizmo();
   }
+  if (generation !== loadGeneration) return;
   document.body.dataset.viewerReady = "true";
   loadState.hidden = true;
 }
@@ -2024,7 +2036,8 @@ async function loadFiles(files) {
       await addSource(file.name, targetBuffers[i], resolveCompanion, imageCompanions, generation);
     }
     if (generation !== loadGeneration) return;
-    finalizeModelLoad();
+    await finalizeModelLoad(generation);
+    if (generation !== loadGeneration) return;
     if (missing.length) {
       toast(`贴图/材质可能缺失：${missing[0]}${missing.length > 1 ? ` 等 ${missing.length} 项` : ""}；可改用“打开文件夹”整包载入`);
     }
@@ -2092,7 +2105,7 @@ async function loadPath(path, replace = true) {
       const name = (lastSep >= 0 ? trimmed.slice(lastSep + 1) : trimmed) || trimmed;
       await addSource(name, mainBuf, resolveCompanion, [], generation);
       if (generation !== loadGeneration) return;
-      finalizeModelLoad();
+      await finalizeModelLoad(generation);
     } catch (error) {
       if (generation !== loadGeneration) return;
       console.error(error);
@@ -2144,7 +2157,7 @@ async function loadPath(path, replace = true) {
     const name = path.split("/").pop() || path;
     await addSource(name, await response.arrayBuffer(), resolveCompanion, [], generation);
     if (generation !== loadGeneration) return;
-    finalizeModelLoad();
+    await finalizeModelLoad(generation);
   } catch (error) {
     if (generation !== loadGeneration) return;
     console.error(error);
@@ -2558,6 +2571,7 @@ function resize() {
 new ResizeObserver(resize).observe(viewport);
 resize();
 renderer.setAnimationLoop(() => {
+  if (suppressRenderLoop) return;
   // 交互时临时降低绘制分辨率，静止后恢复，减少高 DPI 屏幕的片元开销。
   const targetRatio = isInteracting ? INTERACTION_PIXEL_RATIO : BASE_PIXEL_RATIO;
   if (renderer.getPixelRatio() !== targetRatio) {
@@ -2719,4 +2733,7 @@ if (tauriInvoke) {
       for (let i = 0; i < files.length; i++) await loadPath(files[i], i === 0);
     }
   }).catch(() => {});
+} else if (location.protocol !== "file:") {
+  const qPath = new URLSearchParams(location.search).get("path");
+  if (qPath) loadPath(qPath, true);
 }
