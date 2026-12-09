@@ -97,10 +97,12 @@ controls.screenSpacePanning = true;
 
 let renderDirty = true;
 let isInteracting = false;
+let suppressInteracting = false;
 let settleTimer = 0;
 let lastDrawMs = 0;
 function markDirty() { renderDirty = true; }
 function markInteracting() {
+  if (suppressInteracting) return;
   isInteracting = true;
   if (settleTimer) clearTimeout(settleTimer);
   settleTimer = setTimeout(() => {
@@ -1390,9 +1392,11 @@ function clearAllParts() {
   isInteracting = false;
   controls.enabled = true;
   // Drain OrbitControls damping before framing the next model.
+  suppressInteracting = true;
   controls.enableDamping = false;
   controls.update();
   controls.enableDamping = true;
+  suppressInteracting = false;
   for (const part of parts) disposePartObject(part.object);
   parts.length = 0;
   colorIndex = 0;
@@ -1690,7 +1694,9 @@ function setStandardView(viewKey) {
   activeCam.near = Math.max(1e-4, distance * 0.002);
   activeCam.far = Math.max(distance * 60, maxDim * 40);
   activeCam.updateProjectionMatrix();
+  suppressInteracting = true;
   controls.update();
+  suppressInteracting = false;
   grid.position.set(center.x, box.min.y - size.length() * 0.02, center.z);
   grid.scale.setScalar(maxDim / 50);
   markDirty();
@@ -1919,6 +1925,22 @@ async function addSource(name, buffer, resolveCompanion = null, imageCompanions 
   return added;
 }
 
+function finalizeModelLoad() {
+  frameView();
+  selectPart(parts[parts.length - 1]?.id ?? null);
+  if (parts.some(p => p.isSplat)) {
+    splatCompositor.startAnimation();
+    if (renderer.getPixelRatio() !== BASE_PIXEL_RATIO) {
+      renderer.setPixelRatio(BASE_PIXEL_RATIO);
+    }
+    splatCompositor.prepareFrame(activeCam, false);
+    renderer.render(scene, activeCam);
+    drawAxisGizmo();
+  }
+  document.body.dataset.viewerReady = "true";
+  loadState.hidden = true;
+}
+
 async function loadFiles(files) {
   const fileList = [...files];
   if (!fileList.length) return;
@@ -2002,11 +2024,7 @@ async function loadFiles(files) {
       await addSource(file.name, targetBuffers[i], resolveCompanion, imageCompanions, generation);
     }
     if (generation !== loadGeneration) return;
-    frameView();
-    selectPart(parts[parts.length - 1]?.id ?? null);
-    if (parts.some(p => p.isSplat)) splatCompositor.startAnimation();
-    document.body.dataset.viewerReady = "true";
-    loadState.hidden = true;
+    finalizeModelLoad();
     if (missing.length) {
       toast(`贴图/材质可能缺失：${missing[0]}${missing.length > 1 ? ` 等 ${missing.length} 项` : ""}；可改用“打开文件夹”整包载入`);
     }
@@ -2074,11 +2092,7 @@ async function loadPath(path, replace = true) {
       const name = (lastSep >= 0 ? trimmed.slice(lastSep + 1) : trimmed) || trimmed;
       await addSource(name, mainBuf, resolveCompanion, [], generation);
       if (generation !== loadGeneration) return;
-      frameView();
-      selectPart(parts[parts.length - 1]?.id ?? null);
-      if (parts.some(p => p.isSplat)) splatCompositor.startAnimation();
-      document.body.dataset.viewerReady = "true";
-      loadState.hidden = true;
+      finalizeModelLoad();
     } catch (error) {
       if (generation !== loadGeneration) return;
       console.error(error);
@@ -2130,11 +2144,7 @@ async function loadPath(path, replace = true) {
     const name = path.split("/").pop() || path;
     await addSource(name, await response.arrayBuffer(), resolveCompanion, [], generation);
     if (generation !== loadGeneration) return;
-    frameView();
-    selectPart(parts[parts.length - 1]?.id ?? null);
-    if (parts.some(p => p.isSplat)) splatCompositor.startAnimation();
-    document.body.dataset.viewerReady = "true";
-    loadState.hidden = true;
+    finalizeModelLoad();
   } catch (error) {
     if (generation !== loadGeneration) return;
     console.error(error);

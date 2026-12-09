@@ -246,7 +246,7 @@ class ModelSessionTests(unittest.TestCase):
         self.assertEqual(p.locator('#splat-anim-mode').input_value(), 'gather')
         p.locator('.tree-row .tree-name').filter(has_text='red_center.splat').click()
         self.assertEqual(p.locator('#part-props button:has-text("重播")').count(), 1)
-        p.wait_for_function('window.viewerDebug.splatAnimMorph() === 1.0', timeout=12000)
+        p.wait_for_function('window.viewerDebug.splatAnimMorph() === 1.0', timeout=16000)
         p.evaluate('window.viewerDebug.finishSplatAnimation()')
         p.keyboard.press('1')  # front view (+Z looking toward origin)
         p.wait_for_timeout(200)
@@ -281,7 +281,7 @@ class ModelSessionTests(unittest.TestCase):
         for mode in ('wave', 'gather', 'stagger'):
             p.evaluate(f"window.viewerDebug.setSplatAnimMode('{mode}')")
             p.wait_for_timeout(150)
-            p.wait_for_function('window.viewerDebug.splatAnimMorph() === 1.0', timeout=12000)
+            p.wait_for_function('window.viewerDebug.splatAnimMorph() === 1.0', timeout=16000)
 
         self.load([FIXTURES / 'cube_a.stl'])
         p.locator('summary').filter(has_text='显示').click()

@@ -881,10 +881,11 @@ void main() {
       pointRadius = 0.85;
     } else if (uAnimMode == 2) {
       vec3 hDir = normalize(vec3(fract(h * 13.7) - 0.5, fract(h * 29.3) - 0.5, fract(h * 53.1) - 0.5) + vec3(1e-4));
-      animK = smoothstep(h * 0.25, 0.7 + h * 0.3, uMorph);
-      aPos += hDir * (uModelSpan * 0.14 * (1.0 - animK));
+      animK = smoothstep(h * 0.42, 0.56 + h * 0.44, uMorph);
+      float moveEase = 1.0 - pow(1.0 - animK, 2.5);
+      aPos += hDir * (uModelSpan * 0.18 * (1.0 - moveEase));
       pointMix = 1.0 - animK;
-      pointRadius = 0.7;
+      pointRadius = 0.75;
     } else if (uAnimMode == 3) {
       float isScaffold = step(h, 0.12);
       float ks = smoothstep(h * 0.72, h * 0.72 + 0.28, uMorph);
@@ -1081,7 +1082,7 @@ export class GlobalSplatCompositor {
 
     // Entrance animation state: "gather" (default), "wave", "stagger", "none"
     this.animMode = "gather";
-    this.animDurationMs = 8100;
+    this.animDurationMs = 4500;
     this.animPhase = "idle"; // "idle" | "pending" | "warmup" | "active"
     this.animWarmup = 0;
     this.animProgress = 1.0;
@@ -1486,10 +1487,10 @@ export class GlobalSplatCompositor {
       }
     } else if (this.animPhase === "active" && this.animMorph < 1.0) {
       const nowAnim = performance.now();
-      const dt = Math.min(90, Math.max(0, nowAnim - (this.animLastMs || nowAnim)));
+      const dt = Math.min(120, Math.max(0, nowAnim - (this.animLastMs || nowAnim)));
       this.animLastMs = nowAnim;
       this.animProgress = Math.min(1.0, this.animProgress + dt / this.animDurationMs);
-      this.animMorph = 1.0 - Math.pow(1.0 - this.animProgress, 3);
+      this.animMorph = this.animProgress;
       if (this.animProgress >= 1.0) {
         this.animMorph = 1.0;
         this.animPhase = "idle";
