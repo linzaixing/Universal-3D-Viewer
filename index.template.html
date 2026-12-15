@@ -538,6 +538,20 @@
     }
     .section-head .section-label { margin: 0; }
     .section-label svg { width: 13px; height: 13px; color: var(--teal); }
+    #tree-section .section-label { display: flex; width: 100%; }
+    .select-all-toggle {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0;
+      text-transform: none;
+      cursor: pointer;
+      user-select: none;
+    }
+    .select-all-toggle input { width: 13px; height: 13px; accent-color: var(--teal); cursor: pointer; }
 
     /* Parts List */
     .part-row {
@@ -1134,12 +1148,19 @@
       <details class="menu">
         <summary>视角</summary>
         <div class="menu-panel" id="view-strip" role="group" aria-label="标准视角">
+          <label class="menu-row" title="水平拖动环绕旋转的竖直轴；Y 轴适合 Y-up 原始模型"><span>转台轴</span>
+            <select id="orbit-axis" aria-label="转台轴">
+              <option value="z" selected>Z 轴</option>
+              <option value="y">Y 轴</option>
+            </select>
+          </label>
           <button type="button" data-view="iso">等轴 <kbd>0</kbd></button>
           <button type="button" data-view="front">前视 <kbd>1</kbd></button>
           <button type="button" data-view="back">后视 <kbd>2</kbd></button>
           <button type="button" data-view="left">左视 <kbd>3</kbd></button>
           <button type="button" data-view="right">右视 <kbd>4</kbd></button>
-          <button type="button" data-view="top">顶视 <kbd>5</kbd></button>
+          <button type="button" data-view="top">俯视 <kbd>5</kbd></button>
+          <button type="button" data-view="bottom">仰视 <kbd>6</kbd></button>
         </div>
       </details>
       <details class="menu" data-capability="model">
@@ -1163,7 +1184,7 @@
     <main class="workspace">
       <aside class="sidebar" aria-label="模型结构">
         <section class="side-section" id="tree-section">
-          <h2 class="section-label"><i data-lucide="layers" aria-hidden="true"></i>模型结构</h2>
+          <h2 class="section-label"><i data-lucide="layers" aria-hidden="true"></i>模型结构<label class="select-all-toggle" title="一次选中所有零件"><input type="checkbox" id="select-all-parts" /><span>全选</span></label></h2>
           <div id="parts-list" class="tree"><p class="empty-hint">尚未加载模型。点击“添加文件”或拖拽文件到视口。</p></div>
         </section>
         <section class="side-section" id="props-section">
@@ -1199,7 +1220,7 @@
         </div>
         <canvas id="axis-gizmo" width="156" height="156" title="点击切换到等轴视角"></canvas>
         <div id="viewport-hint" class="viewport-hint" role="note" aria-label="操作说明">
-          左键旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>P</kbd> 正交 · <kbd>1-5</kbd> 视角 <span data-capability="mesh">· <kbd>W</kbd> 显示模式</span> <span data-capability="measure">· <kbd>D</kbd> 测距</span> · <kbd>M</kbd> 移动 · <kbd>Ctrl+Z</kbd> 撤销
+          左键旋转 · 右键/<kbd>Shift</kbd>+左键平移 · 滚轮缩放 · 点击选中 · <kbd>F</kbd> 适配 · <kbd>P</kbd> 正交 · <kbd>1-6</kbd> 视角 <span data-capability="mesh">· <kbd>W</kbd> 显示模式</span> <span data-capability="measure">· <kbd>D</kbd> 测距</span> · <kbd>M</kbd> 移动 · <kbd>Ctrl+Z</kbd> 撤销
         </div>
         <div id="load-state" class="load-state" hidden></div>
       </section>

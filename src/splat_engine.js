@@ -618,10 +618,10 @@ export function encodeGaussianPly(part) {
   for (let i = 0; i < n; i++) {
     const s = i * 14;
     let o = i * floatsPerRow * 4;
-    // Account for mesh.rotation.x = Math.PI flip when writing back OpenCV coordinates + user offset
+    // Account for the Z-up proxy rotation when writing back OpenCV coordinates + user offset
     dv.setFloat32(o, parsed.data[s] + offset.x, true); o += 4;
-    dv.setFloat32(o, parsed.data[s + 1] - offset.y, true); o += 4;
-    dv.setFloat32(o, parsed.data[s + 2] - offset.z, true); o += 4;
+    dv.setFloat32(o, parsed.data[s + 1] - offset.z, true); o += 4;
+    dv.setFloat32(o, parsed.data[s + 2] + offset.y, true); o += 4;
     dv.setFloat32(o, parsed.data[s + 3], true); o += 4;
     dv.setFloat32(o, parsed.data[s + 4], true); o += 4;
     dv.setFloat32(o, parsed.data[s + 5], true); o += 4;
@@ -873,7 +873,7 @@ void main() {
   if (uAnimMode > 0 && uMorph < 0.999) {
     float h = fract(sin(float(idx) * 12.9898 + 78.233) * 43758.5453);
     if (uAnimMode == 1) {
-      float normH = clamp((aPos.y - (uModelCenter.y + uOffset.y - uModelSpan * 0.45)) / max(1e-4, uModelSpan * 0.9), 0.0, 1.0);
+      float normH = clamp((aPos.z - (uModelCenter.z + uOffset.z - uModelSpan * 0.45)) / max(1e-4, uModelSpan * 0.9), 0.0, 1.0);
       float waveHead = uMorph * 1.35 - 0.15;
       animK = 1.0 - smoothstep(waveHead - 0.16, waveHead + 0.04, normH);
       float wd = (normH - waveHead) / 0.055;
@@ -954,7 +954,7 @@ void main() {
   }
   vLocal = 3.0 * aCorner;
   vPointMix = pointMix;
-  ${hasSh ? "if (alSh.y > 0.5) { vec3 dirW = normalize(aPos - uCamPosWorld); aColor.rgb += evalSh(idx, vec3(dirW.x, -dirW.y, -dirW.z)) * animK; }" : ""}
+  ${hasSh ? "if (alSh.y > 0.5) { vec3 dirW = normalize(aPos - uCamPosWorld); aColor.rgb += evalSh(idx, vec3(dirW.x, -dirW.z, dirW.y)) * animK; }" : ""}
   aColor.rgb = max(vec3(0.0), aColor.rgb) + vec3(0.12, 0.72, 0.72) * waveGlow;
   vColor = vec4(clamp(aColor.rgb, 0.0, 1.0), aColor.a * uOpacity);
   vec2 pixel = center + axis1 * vLocal.x + axis2 * vLocal.y;
@@ -1213,7 +1213,8 @@ export class GlobalSplatCompositor {
     proxyGeom.boundingBox.getBoundingSphere(proxyGeom.boundingSphere);
     const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
     const proxyMesh = new THREE.Mesh(proxyGeom, proxyMat);
-    proxyMesh.rotation.x = Math.PI;
+    // 与合成器一致的 Z-up 映射：(x, y, z) → (x, z, -y)
+    proxyMesh.rotation.x = -Math.PI / 2;
     proxyMesh.userData.isGaussianSplat = true;
     proxyMesh.userData.splatCount = count;
     proxyMesh.userData.maxShDegree = parsed.shDegree;
@@ -1324,9 +1325,10 @@ export class GlobalSplatCompositor {
         const b = i * 14;
         const gIdx = cursor + i;
         const d = gIdx * 8;
+        // 3DGS 原始坐标 → Z-up 世界：display = (x, z, -y)
         const wx = data[b] + offset.x;
-        const wy = -data[b + 1] + offset.y;
-        const wz = -data[b + 2] + offset.z;
+        const wy = data[b + 2] + offset.y;
+        const wz = -data[b + 1] + offset.z;
         xyz[gIdx * 3] = wx;
         xyz[gIdx * 3 + 1] = wy;
         xyz[gIdx * 3 + 2] = wz;
@@ -1337,7 +1339,19 @@ export class GlobalSplatCompositor {
         texels[d] = floatToBits(wx);
         texels[d + 1] = floatToBits(wy);
         texels[d + 2] = floatToBits(wz);
-        texels[d + 3] = packQuat32(data[b + 10], data[b + 11], data[b + 12], data[b + 13]);
+        // 着色器 decodeCov 内置了 R_x(180°) 的旧坐标映射翻转；Z-up 位置映射换成了
+        // M = R_x(-90°) 后，四元数需要左乘 D·M = R_x(90°) 才能让椭球朝向与位置一致，
+        // 否则各向异性高斯的旋转错乱，画面会发糊。
+        {
+          const rq = Math.SQRT1_2;
+          const qw0 = data[b + 10], qx0 = data[b + 11], qy0 = data[b + 12], qz0 = data[b + 13];
+          texels[d + 3] = packQuat32(
+            rq * (qw0 - qx0),
+            rq * (qw0 + qx0),
+            rq * (qy0 - qz0),
+            rq * (qy0 + qz0),
+          );
+        }
         texels[d + 4] = packHalf2(data[b + 7], data[b + 8]);
         texels[d + 5] = packHalf2(data[b + 9], 0.5 + SH_C0 * data[b + 3]);
         texels[d + 6] = packHalf2(0.5 + SH_C0 * data[b + 4], 0.5 + SH_C0 * data[b + 5]);

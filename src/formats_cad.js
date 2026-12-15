@@ -562,8 +562,7 @@ export async function parseUrdfFile(buffer, resolveCompanion) {
   if (!rootName) throw new Error("URDF 找不到根 link");
 
   const root = new THREE.Group();
-  // URDF uses +Z up; rotate -90 deg around X so robot stands upright in Three.js (+Y up)
-  root.rotation.x = -Math.PI / 2;
+  // URDF 本身就是 +Z up，与查看器的 Z-up 世界一致，无需旋转
   // URDF geometry and joint origins are metres; this viewer's measurement/offset units are mm.
   root.scale.setScalar(1000);
   const namedMaterials = new Map();

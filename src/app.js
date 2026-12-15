@@ -49,6 +49,7 @@ const viewerArea = document.getElementById("viewer-area");
 const emptyDropzone = document.getElementById("empty-dropzone");
 const statusDot = document.getElementById("status-dot");
 const partsList = document.getElementById("parts-list");
+const selectAllParts = document.getElementById("select-all-parts");
 const statusLine = document.getElementById("status-line");
 const loadState = document.getElementById("load-state");
 const explodeSlider = document.getElementById("explode-slider");
@@ -70,6 +71,7 @@ const displayModeSelect = document.getElementById("display-mode");
 const splatAnimSelect = document.getElementById("splat-anim-mode");
 const splatAnimReplay = document.getElementById("splat-anim-replay");
 const gridToggle = document.getElementById("grid-toggle");
+const orbitAxisSelect = document.getElementById("orbit-axis");
 const undoBtn = document.getElementById("undo-btn");
 const redoBtn = document.getElementById("redo-btn");
 const urdfSection = document.getElementById("urdf-section");
@@ -85,8 +87,16 @@ renderer.setPixelRatio(BASE_PIXEL_RATIO);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.localClippingEnabled = false;
 
+// 转台轴 / 屏幕上方轴：默认 Z-up（CAD / 机器人惯例），可切换为 Y-up 以适配 Y 轴朝上的原始扫描模型
+const UP_Z = new THREE.Vector3(0, 0, 1);
+const UP_Y = new THREE.Vector3(0, 1, 0);
+let orbitUpAxis = "z";
+
 const perspCam = new THREE.PerspectiveCamera(40, 1, 0.05, 20000);
 const orthoCam = new THREE.OrthographicCamera(-50, 50, 50, -50, 0.05, 20000);
+// 本查看器统一使用 Z-up 世界坐标（CAD / 机器人 / 点云惯例）
+perspCam.up.copy(UP_Z);
+orthoCam.up.copy(UP_Z);
 let activeCam = perspCam;
 let isOrtho = false;
 
@@ -146,6 +156,8 @@ pmremGenerator.dispose();
 envSource.dispose();
 
 const grid = new THREE.GridHelper(200, 40, "#a9bcc2", "#d7e1e4");
+// GridHelper 默认躺在 XZ 平面；旋转到 XY 平面，使法线指向 +Z
+grid.rotation.x = Math.PI / 2;
 grid.material.transparent = true;
 grid.material.opacity = 0.5;
 scene.add(grid);
@@ -162,6 +174,10 @@ const splatCompositor = new GlobalSplatCompositor(scene, renderer, markDirty);
 splatCompositor.setAnimMode(DEFAULT_SPLAT_ANIM_MODE);
 
 const parts = [];
+// 记录已归属某个零件的材质实例，用于把跨零件共用的材质拆开
+const claimedMaterials = new WeakSet();
+// 多选：与 selected 并存，selected 仅表示“主选中”（属性面板用它）
+const selectedIds = new Set();
 // 已载入的图片伴随文件（用于零件属性里手动指定贴图）
 const imageFiles = new Map();
 const textureCache = new Map();
@@ -302,7 +318,9 @@ function applyMaterialModeToPart(part) {
 const DISPLAY_MODE_ORDER = ["solid", "wireframe", "points"];
 
 function pointCloudSize() {
-  return Math.max(0.02, assemblyCache.span * 0.0032);
+  // 点尺寸必须按场景跨度等比缩放；之前 0.02 的绝对下限会把小尺度模型（如 0.2 单位的 PLY）
+  // 的每个点撑成几十像素的大方块，叠在一起像一团色块而非点云。
+  return Math.max(assemblyCache.span * 0.0032, 1e-5);
 }
 
 // 点云颜色与线框保持一致：跟随当前生效材质（色板色或原材质色、顶点色、贴图平均色）
@@ -447,6 +465,24 @@ function registerPart(name, object3d, source = name) {
       if (points.material) points.material.userData.baseOpacity = points.material.opacity ?? 1;
     }
   }
+  // glTF/OBJ 经常在不同零件间复用同一个材质实例；这里按零件隔离实例，
+  // 否则选中一个零件会把所有共用该材质的零件一起高亮，看起来像“选中不了”。
+  object3d.traverse(node => {
+    if (!node.isMesh || !node.material) return;
+    const isolate = material => {
+      if (!material) return material;
+      if (!claimedMaterials.has(material)) {
+        claimedMaterials.add(material);
+        return material;
+      }
+      const copy = material.clone();
+      copy.userData.hasOriginalMaterial = material.userData.hasOriginalMaterial;
+      copy.userData.textureName = material.userData.textureName;
+      copy.userData.baseOpacity = material.userData.baseOpacity;
+      return copy;
+    };
+    node.material = Array.isArray(node.material) ? node.material.map(isolate) : isolate(node.material);
+  });
   const box = new THREE.Box3().setFromObject(object3d);
   const center = box.getCenter(new THREE.Vector3());
   const sizeVec = box.isEmpty() ? new THREE.Vector3(1, 1, 1) : box.getSize(new THREE.Vector3());
@@ -485,7 +521,7 @@ function registerPart(name, object3d, source = name) {
   };
   if (isPointCloud && part.pointsNode) {
     const material = part.pointsNode.material;
-    material.size = Math.max(sizeVec.length() * 0.004, 0.01);
+    material.size = Math.max(sizeVec.length() * 0.004, 1e-5);
     if (material.vertexColors) material.color.set("#ffffff");
     else material.color.set(color);
     buildPointCloudMeshForPart(part);
@@ -621,30 +657,71 @@ function syncExplodeReadout() {
 const transformShift = new THREE.Vector3();
 const transformOffset = new THREE.Vector3();
 
+function halfExtentOf(part, axis) {
+  const box = part.baseBox;
+  return Math.max(1e-6, (box.max[axis] - box.min[axis]) * 0.5);
+}
+
+function radiusOf(part) {
+  const box = part.baseBox;
+  const dx = box.max.x - box.min.x;
+  const dy = box.max.y - box.min.y;
+  const dz = box.max.z - box.min.z;
+  return Math.max(1e-6, 0.5 * Math.sqrt(dx * dx + dy * dy + dz * dz));
+}
+
 function applyTransforms() {
   markDirty();
   const dist = exactExplodeMm;
   const mode = explodeModeSelect.value;
-  const { center, maxRadius, axisHalfSpan } = assemblyCache;
+  const { center, maxRadius } = assemblyCache;
   if (mode === "x" || mode === "y" || mode === "z") {
-    const half = axisHalfSpan[mode];
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      const delta = part.center0[mode] - center[mode];
-      const normalized = Math.abs(delta) > 1e-6 ? delta / half : 0;
+    // 沿轴向按包围盒排序排布：相邻零件净间隙不小于 dist，中心重合的零件也会被分开
+    const items = parts.map(part => ({
+      part,
+      c: part.center0[mode],
+      half: halfExtentOf(part, mode),
+    })).sort((a, b) => a.c - b.c);
+    const gap = Math.max(0, dist);
+    let cursor = -Infinity;
+    let sumDelta = 0;
+    for (const item of items) {
+      const start = Math.max(item.c - item.half, cursor + gap);
+      const newCenter = start + item.half;
+      item.delta = newCenter - item.c;
+      sumDelta += item.delta;
+      cursor = newCenter + item.half;
+    }
+    // 抵消累积排布造成的整体漂移，保持装配中心不变
+    const meanDelta = items.length ? sumDelta / items.length : 0;
+    for (const item of items) {
       transformShift.set(0, 0, 0);
-      transformShift[mode] = normalized * dist;
-      part.object.position.copy(part.basePosition).add(part.userOffset).add(transformShift);
+      transformShift[mode] = item.delta - meanDelta;
+      item.part.object.position.copy(item.part.basePosition).add(item.part.userOffset).add(transformShift);
     }
   } else {
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
+    // 径向爆炸：按包围球由内向外逐级排布，保证相邻零件的包围球不再相交
+    const ratio = explodeMaxMm > 1e-6 ? Math.min(1, Math.max(0, dist / explodeMaxMm)) : 0;
+    const items = parts.map(part => {
       const offset = transformOffset.copy(part.center0).sub(center);
       const radius = offset.length();
-      if (radius < 1e-6) offset.set(0, 1, 0);
-      else offset.divideScalar(radius);
-      const amount = mode === "radial-prop" ? dist * (radius / maxRadius) : dist;
-      part.object.position.copy(part.basePosition).add(part.userOffset).addScaledVector(offset, amount);
+      const dir = radius < 1e-6 ? new THREE.Vector3(0, 0, 1) : offset.clone().divideScalar(radius);
+      const base = mode === "radial-prop" ? dist * (radius / Math.max(maxRadius, 1e-6)) : dist;
+      return { part, radius, dir, r: radiusOf(part), outer: radius + base };
+    }).sort((a, b) => a.radius - b.radius);
+    let prevOuter = -Infinity;
+    let prevR = 0;
+    for (const item of items) {
+      const required = prevOuter + prevR + item.r;
+      if (ratio > 0 && item.outer < required) {
+        item.outer += (required - item.outer) * ratio;
+      }
+      prevOuter = item.outer;
+      prevR = item.r;
+    }
+    for (const item of items) {
+      item.part.object.position.copy(item.part.basePosition).add(item.part.userOffset)
+        .addScaledVector(item.dir, item.outer - item.radius);
     }
   }
   if (parts.some(p => p.isSplat)) splatCompositor.markTransformDirty();
@@ -818,7 +895,10 @@ function appendChildRows(container, parent, depth, part) {
     name.className = "tree-name";
     name.textContent = nodeDisplayName(child, index);
     name.title = `${part.name} / ${nodeDisplayName(child, index)}`;
-    name.addEventListener("click", () => selectPart(part.id));
+    name.addEventListener("click", event => {
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+    selectPart(part.id, { additive });
+  });
 
     const vis = document.createElement("input");
     vis.type = "checkbox";
@@ -844,7 +924,7 @@ function buildTreeRow(part) {
   const row = document.createElement("div");
   row.className = "tree-row";
   row.dataset.part = part.id;
-  row.classList.toggle("selected", selected === part);
+  row.classList.toggle("selected", selectedIds.has(part.id));
 
   const nestedChildren = !part.isSplat && childNodesOf(part.object).length > 0;
   const expanded = !!part.object.userData.__expanded;
@@ -874,7 +954,10 @@ function buildTreeRow(part) {
     : part.isPointCloud
       ? `${part.name} · ${part.pointCount.toLocaleString()} 点`
       : `${part.name} · ${part.triangles.toLocaleString()} 三角面`;
-  name.addEventListener("click", () => selectPart(part.id));
+  name.addEventListener("click", event => {
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+    selectPart(part.id, { additive });
+  });
 
   const vis = document.createElement("input");
   vis.type = "checkbox";
@@ -945,12 +1028,22 @@ function refreshPartsList() {
     }
   }
   summarize();
+  syncSelectAllCheckbox();
 }
 
 function refreshPartsTreeSelection() {
   for (const row of partsList.querySelectorAll(".tree-row")) {
-    row.classList.toggle("selected", !!selected && row.dataset.part === selected.id);
+    row.classList.toggle("selected", selectedIds.has(row.dataset.part));
   }
+}
+
+function syncSelectAllCheckbox() {
+  if (!selectAllParts) return;
+  const total = parts.length;
+  const picked = selectedIds.size;
+  selectAllParts.checked = total > 0 && picked === total;
+  selectAllParts.indeterminate = picked > 0 && picked < total;
+  selectAllParts.disabled = total === 0;
 }
 
 function currentTextureName(part) {
@@ -1010,6 +1103,64 @@ async function applyPartTexture(part, name) {
   selectPart(part.id);
 }
 
+function renderMultiSelection() {
+  if (!partProps) return;
+  const list = [...selectedIds].map(id => parts.find(p => p.id === id)).filter(Boolean);
+  const rowOf = (label, node) => {
+    const row = document.createElement("div");
+    row.className = "prop-row";
+    const lab = document.createElement("span");
+    lab.className = "prop-label";
+    lab.textContent = label;
+    row.append(lab, node);
+    partProps.appendChild(row);
+  };
+
+  const countEl = document.createElement("span");
+  countEl.className = "prop-value";
+  countEl.textContent = `已选择 ${list.length} 个零件`;
+  rowOf("批量", countEl);
+
+  const visBox = document.createElement("input");
+  visBox.type = "checkbox";
+  visBox.checked = list.every(p => p.object.visible);
+  visBox.setAttribute("aria-label", "批量显示零件");
+  visBox.addEventListener("change", () => {
+    for (const p of list) p.object.visible = visBox.checked;
+    if (list.some(p => p.isSplat)) splatCompositor.markDirty();
+    refreshPartsList();
+    markDirty();
+  });
+  rowOf("全部可见", visBox);
+
+  const opacity = document.createElement("input");
+  opacity.type = "range";
+  opacity.min = "0";
+  opacity.max = "100";
+  const initial = Math.round((list[0]?.opacity ?? 1) * 100);
+  opacity.value = String(initial);
+  opacity.setAttribute("aria-label", "批量透明度");
+  const opacityValue = document.createElement("span");
+  opacityValue.className = "prop-unit";
+  opacityValue.textContent = `${initial}%`;
+  opacity.addEventListener("input", () => {
+    const value = Number(opacity.value) / 100;
+    for (const p of list) applyPartOpacity(p, value);
+    opacityValue.textContent = `${opacity.value}%`;
+  });
+  const opacityWrap = document.createElement("span");
+  opacityWrap.style.display = "inline-flex";
+  opacityWrap.style.alignItems = "center";
+  opacityWrap.style.gap = "6px";
+  opacityWrap.append(opacity, opacityValue);
+  rowOf("透明度", opacityWrap);
+
+  const hint = document.createElement("p");
+  hint.className = "empty-hint";
+  hint.textContent = "Ctrl / Shift + 点击左侧条目可增减选择；只选一个后展示单件属性。";
+  partProps.appendChild(hint);
+}
+
 function renderPartProps() {
   if (!partProps) return;
   partProps.textContent = "";
@@ -1018,6 +1169,10 @@ function renderPartProps() {
     empty.className = "empty-hint";
     empty.textContent = "未选中零件：在视口点击或在左侧树中选择";
     partProps.appendChild(empty);
+    return;
+  }
+  if (selectedIds.size > 1) {
+    renderMultiSelection();
     return;
   }
   const part = selected;
@@ -1357,29 +1512,50 @@ function updateCapabilitiesUi() {
   }
 }
 
-function selectPart(id) {
-  selected = parts.find(part => part.id === id) || null;
-  markDirty();
+function applySelectionHighlight() {
   for (const part of parts) {
-    const isSel = part === selected;
-    if (!part.isSplat) {
-      part.object.traverse(node => {
-        if (!node.isMesh) return;
-        const mats = Array.isArray(node.material) ? node.material : [node.material];
-        for (const m of mats) {
-          if (m?.emissive) {
-            // 有贴图的材质不做自发光染色（否则整片发橙/发绿），选中态交给左侧树与属性面板
-            m.emissive.set(isSel && !m.map ? "#ff9500" : "#000000");
-            m.emissiveIntensity = isSel && !m.map ? 0.6 : 0;
-          }
-        }
-      });
-    }
+    const isSel = selectedIds.has(part.id);
+    if (part.isSplat) continue;
+    part.object.traverse(node => {
+      if (!node.isMesh) return;
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (const m of mats) {
+        if (!m?.emissive) continue;
+        // 贴图材质也给出选中反馈，但强度降低，避免把整张贴图染成橙色
+        m.emissive.set(isSel ? "#ff9500" : "#000000");
+        m.emissiveIntensity = isSel ? (m.map ? 0.22 : 0.6) : 0;
+      }
+    });
   }
+}
+
+function commitSelection() {
+  applySelectionHighlight();
   refreshPartsTreeSelection();
   renderPartProps();
-  moveToggle.disabled = !selected;
+  moveToggle.disabled = !selected || selectedIds.size > 1;
   updateCapabilitiesUi();
+  syncSelectAllCheckbox();
+  markDirty();
+}
+
+function selectPart(id, options = {}) {
+  if (!id) {
+    selectedIds.clear();
+    selected = null;
+  } else {
+    if (options.additive) {
+      if (selectedIds.has(id)) selectedIds.delete(id);
+      else selectedIds.add(id);
+    } else {
+      selectedIds.clear();
+      selectedIds.add(id);
+    }
+    selected = selectedIds.has(id)
+      ? parts.find(part => part.id === id)
+      : parts.find(part => selectedIds.has(part.id)) || null;
+  }
+  commitSelection();
 }
 
 let loadGeneration = 0;
@@ -1402,6 +1578,7 @@ function clearAllParts() {
   parts.length = 0;
   colorIndex = 0;
   selected = null;
+  selectedIds.clear();
   exactExplodeMm = 0;
   explodeMaxMm = 50;
   explodeModeSelect.value = 'radial-prop';
@@ -1669,18 +1846,30 @@ function setStandardView(viewKey) {
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z, 0.05);
   const distance = maxDim * 1.9;
-  const dirs = {
+  const yUp = orbitUpAxis === "y";
+  const dirs = yUp ? {
     iso: new THREE.Vector3(1, 0.8, 1),
     front: new THREE.Vector3(0, 0, 1),
     back: new THREE.Vector3(0, 0, -1),
     left: new THREE.Vector3(-1, 0, 0),
     right: new THREE.Vector3(1, 0, 0),
     top: new THREE.Vector3(0, 1, 0.001),
+    bottom: new THREE.Vector3(0, -1, 0.001),
+  } : {
+    iso: new THREE.Vector3(1, -1, 0.85),
+    front: new THREE.Vector3(0, -1, 0),
+    back: new THREE.Vector3(0, 1, 0),
+    left: new THREE.Vector3(-1, 0, 0),
+    right: new THREE.Vector3(1, 0, 0),
+    // 俯视/仰视几乎与 Z 轴平行，用 0.001 的偏移避开 lookAt 退化；
+    // 取 y 负向偏移让俯视保持 +X 向右、+Y 向上（标准平面图方向）。
+    top: new THREE.Vector3(0, -0.001, 1),
+    bottom: new THREE.Vector3(0, -0.001, -1),
   };
   const dir = (dirs[viewKey] || dirs.iso).clone().normalize();
   controls.target.copy(center);
   activeCam.position.copy(center).addScaledVector(dir, distance);
-  activeCam.up.set(0, 1, 0);
+  activeCam.up.copy(yUp ? UP_Y : UP_Z);
   if (isOrtho) {
     const halfH = distance * Math.tan(THREE.MathUtils.degToRad(perspCam.fov) * 0.5);
     const aspect = Math.max(0.1, viewport.clientWidth / Math.max(1, viewport.clientHeight));
@@ -1698,9 +1887,26 @@ function setStandardView(viewKey) {
   suppressInteracting = true;
   controls.update();
   suppressInteracting = false;
-  grid.position.set(center.x, box.min.y - size.length() * 0.02, center.z);
+  if (yUp) grid.position.set(center.x, box.min.y - size.length() * 0.02, center.z);
+  else grid.position.set(center.x, center.y, box.min.z - size.length() * 0.02);
   grid.scale.setScalar(maxDim / 50);
   markDirty();
+}
+
+// 切换转台轴（同时改变屏幕上方轴）：Z 轴为默认 Z-up；Y 轴适合 Y-up 原始模型（水平拖动绕 Y 转）
+function setOrbitUpAxis(axis) {
+  orbitUpAxis = axis === "y" ? "y" : "z";
+  const up = orbitUpAxis === "y" ? UP_Y : UP_Z;
+  perspCam.up.copy(up);
+  orthoCam.up.copy(up);
+  // OrbitControls 在构造时缓存了 object.up → (0,1,0) 的旋转（_quat），切换上轴后必须同步，
+  // 否则拖动仍绕旧轴旋转。
+  controls._quat.setFromUnitVectors(up, new THREE.Vector3(0, 1, 0));
+  controls._quatInverse.copy(controls._quat).invert();
+  if (orbitAxisSelect) orbitAxisSelect.value = orbitUpAxis;
+  // GridHelper 默认躺在 XZ 平面（法线 +Y）；Z-up 时旋到 XY 平面（法线 +Z）。
+  grid.rotation.x = orbitUpAxis === "y" ? 0 : Math.PI / 2;
+  setStandardView("iso");
 }
 
 function frameView() {
@@ -1872,6 +2078,8 @@ async function parseBuffer(name, buffer, resolveCompanion, imageCompanions = [])
     const gltf = await loader.parseAsync(buffer, "");
     if (blobUrls.length) setTimeout(() => blobUrls.forEach(url => URL.revokeObjectURL(url)), 10000);
     const group = new THREE.Group();
+    // glTF 规范是 Y-up，旋转 +90°X 转到本查看器的 Z-up 世界
+    const toZUp = new THREE.Matrix4().makeRotationX(Math.PI / 2);
     gltf.scene.traverse(node => {
       if (node.isMesh) {
         const origMat = node.material;
@@ -1886,6 +2094,7 @@ async function parseBuffer(name, buffer, resolveCompanion, imageCompanions = [])
         mesh.userData.hasOriginalMaterial = !!origMat;
         node.updateWorldMatrix(true, false);
         mesh.applyMatrix4(node.matrixWorld);
+        mesh.applyMatrix4(toZUp);
         group.add(mesh);
       }
     });
@@ -2494,6 +2703,13 @@ splatAnimReplay?.addEventListener("click", () => {
     splatCompositor.startAnimation();
   }
 });
+selectAllParts?.addEventListener("change", () => {
+  selectedIds.clear();
+  if (selectAllParts.checked) for (const part of parts) selectedIds.add(part.id);
+  selected = selectedIds.size ? parts.find(p => selectedIds.has(p.id)) || null : null;
+  commitSelection();
+});
+
 gridToggle.addEventListener("click", () => {
   grid.visible = !grid.visible;
   gridToggle.setAttribute("aria-pressed", String(grid.visible));
@@ -2502,6 +2718,10 @@ gridToggle.addEventListener("click", () => {
 document.getElementById("view-strip").addEventListener("click", event => {
   const btn = event.target.closest("button[data-view]");
   if (btn) setStandardView(btn.dataset.view);
+});
+orbitAxisSelect.addEventListener("change", () => {
+  setOrbitUpAxis(orbitAxisSelect.value);
+  toast(`转台轴：${orbitUpAxis === "y" ? "Y 轴（Y-up）" : "Z 轴（Z-up）"}`);
 });
 axisCanvas.addEventListener("click", () => setStandardView("iso"));
 document.getElementById("fit-view").addEventListener("click", frameView);
@@ -2546,6 +2766,7 @@ window.addEventListener("keydown", event => {
   else if (event.key === "3") { event.preventDefault(); setStandardView("left"); }
   else if (event.key === "4") { event.preventDefault(); setStandardView("right"); }
   else if (event.key === "5") { event.preventDefault(); setStandardView("top"); }
+  else if (event.key === "6") { event.preventDefault(); setStandardView("bottom"); }
   else if (event.key === "?" || (event.key === "/" && event.shiftKey)) {
     event.preventDefault();
     toggleHelpButton.click();
